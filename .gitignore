@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-server/
+.cache/
+.env
+.env.*
+*.log
+.DS_Store
+.yt-auth.json

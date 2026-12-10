@@ -1,0 +1,1528 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Compass,
+  Cpu,
+  Disc3,
+  Heart,
+  Home,
+  Library,
+  ListMusic,
+  Music2,
+  Play,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { api } from './api';
+import { PlayerBar, type DrawerTab, type RepeatMode } from './components/PlayerBar';
+import { ResearchView } from './components/ResearchView';
+import { SideDrawer } from './components/SideDrawer';
+import { TrackRow } from './components/TrackRow';
+import type {
+  AlbumSummary,
+  ArtistDetail,
+  CollectionDetail,
+  HomeSection,
+  LyricsResponse,
+  PlaylistSummary,
+  SearchResults,
+  StreamMeta,
+  Track,
+  UserPlaylist,
+} from './types';
+
+type Route =
+  | { view: 'home' }
+  | { view: 'explore' }
+  | { view: 'search'; query: string; filter: 'all' | 'song' | 'album' | 'artist' | 'playlist' }
+  | { view: 'liked' }
+  | { view: 'recent' }
+  | { view: 'user-playlist'; id: string }
+  | { view: 'album'; id: string }
+  | { view: 'playlist'; id: string; seedVideoId?: string }
+  | { view: 'artist'; id: string }
+  | { view: 'research' };
+
+function isYoutubeLinkOrId(input: string): boolean {
+  const q = input.trim();
+  return (
+    /(?:youtube\.com|youtu\.be|music\.youtube\.com)/i.test(q) ||
+    /^(RD|PL|OLAK5uy_|VL|UU|FL|LL)[A-Za-z0-9_-]{8,}$/.test(q) ||
+    /^(MPREb_|UC)[A-Za-z0-9_-]{10,}$/.test(q)
+  );
+}
+
+const STORAGE_LIKED = 'sonata_liked_tracks_v1';
+const STORAGE_RECENT = 'sonata_recent_tracks_v1';
+const STORAGE_PLAYLISTS = 'sonata_user_playlists_v1';
+
+function readStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  // Navigation
+  const [route, setRoute] = useState<Route>({ view: 'home' });
+  const [historyStack, setHistoryStack] = useState<Route[]>([]);
+
+  const navigate = useCallback((next: Route) => {
+    setRoute((curr) => {
+      setHistoryStack((h) => [...h.slice(-20), curr]);
+      return next;
+    });
+  }, []);
+
+  const goBack = useCallback(() => {
+    setHistoryStack((h) => {
+      if (h.length === 0) return h;
+      const prev = h[h.length - 1];
+      setRoute(prev);
+      return h.slice(0, -1);
+    });
+  }, []);
+
+  // Search state
+  const [searchInput, setSearchInput] = useState('');
+  const [suggestions, setSuggestions] = useState<string[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
+  const [searchResults, setSearchResults] = useState<SearchResults | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+
+  // Feed / Detail state
+  const [homeSections, setHomeSections] = useState<HomeSection[]>([]);
+  const [homeLoading, setHomeLoading] = useState(true);
+  const [exploreSections, setExploreSections] = useState<HomeSection[]>([]);
+  const [exploreLoading, setExploreLoading] = useState(false);
+  const [collectionDetail, setCollectionDetail] = useState<CollectionDetail | null>(null);
+  const [artistDetail, setArtistDetail] = useState<ArtistDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  // Library state (persisted locally)
+  const [likedTracks, setLikedTracks] = useState<Track[]>(() =>
+    readStorage<Track[]>(STORAGE_LIKED, [])
+  );
+  const [recentTracks, setRecentTracks] = useState<Track[]>(() =>
+    readStorage<Track[]>(STORAGE_RECENT, [])
+  );
+  const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>(() =>
+    readStorage<UserPlaylist[]>(STORAGE_PLAYLISTS, [])
+  );
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_LIKED, JSON.stringify(likedTracks));
+  }, [likedTracks]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_RECENT, JSON.stringify(recentTracks));
+  }, [recentTracks]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_PLAYLISTS, JSON.stringify(userPlaylists));
+  }, [userPlaylists]);
+
+  const likedIds = useMemo(() => new Set(likedTracks.map((t) => t.videoId)), [likedTracks]);
+
+  // Playback & Queue state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [currentIndex, setCurrentIndex] = useState<number>(-1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isLoadingStream, setIsLoadingStream] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [volume, setVolume] = useState(0.85);
+  const [muted, setMuted] = useState(false);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState<RepeatMode>('off');
+  const [autoplayRadio, setAutoplayRadio] = useState(true);
+
+  // Side drawer state
+  const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>('queue');
+  const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const [streamMeta, setStreamMeta] = useState<StreamMeta | null>(null);
+  const [streamMetaLoading, setStreamMetaLoading] = useState(false);
+
+  // Playlist picker modal
+  const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+
+  const currentTrack = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
+
+  // Initial Home feed load
+  useEffect(() => {
+    let active = true;
+    setHomeLoading(true);
+    api
+      .getHome()
+      .then((res) => {
+        if (active) setHomeSections(res.sections);
+      })
+      .catch((err) => {
+        if (active) setErrorBanner(`Could not load Home feed: ${err.message}`);
+      })
+      .finally(() => {
+        if (active) setHomeLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load Explore when navigated
+  useEffect(() => {
+    if (route.view !== 'explore' || exploreSections.length > 0) return;
+    let active = true;
+    setExploreLoading(true);
+    api
+      .getExplore()
+      .then((res) => {
+        if (active) setExploreSections(res.sections);
+      })
+      .catch((err) => {
+        if (active) setErrorBanner(`Could not load Explore: ${err.message}`);
+      })
+      .finally(() => {
+        if (active) setExploreLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [route.view, exploreSections.length]);
+
+  // Load Album / Playlist / Artist details
+  useEffect(() => {
+    let active = true;
+    if (route.view === 'album') {
+      setDetailLoading(true);
+      setCollectionDetail(null);
+      api
+        .getAlbum(route.id)
+        .then((res) => active && setCollectionDetail(res))
+        .catch((err) => active && setErrorBanner(err.message))
+        .finally(() => active && setDetailLoading(false));
+    } else if (route.view === 'playlist') {
+      if (collectionDetail?.kind === 'playlist' && collectionDetail.id === route.id) {
+        return;
+      }
+      setDetailLoading(true);
+      setCollectionDetail(null);
+      api
+        .getPlaylist(route.id, route.seedVideoId)
+        .then((res) => active && setCollectionDetail(res))
+        .catch((err) => active && setErrorBanner(err.message))
+        .finally(() => active && setDetailLoading(false));
+    } else if (route.view === 'artist') {
+      setDetailLoading(true);
+      setArtistDetail(null);
+      api
+        .getArtist(route.id)
+        .then((res) => active && setArtistDetail(res))
+        .catch((err) => active && setErrorBanner(err.message))
+        .finally(() => active && setDetailLoading(false));
+    }
+    return () => {
+      active = false;
+    };
+  }, [route]);
+
+  // Search autocomplete debounce
+  useEffect(() => {
+    const q = searchInput.trim();
+    if (!q || isYoutubeLinkOrId(q)) {
+      setSuggestions([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      api
+        .getSuggestions(q)
+        .then((res) => setSuggestions(res.suggestions.slice(0, 6)))
+        .catch(() => setSuggestions([]));
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
+
+  // Load Lyrics & Stream Meta when currentTrack changes
+  useEffect(() => {
+    if (!currentTrack) {
+      setLyrics(null);
+      setStreamMeta(null);
+      return;
+    }
+    let active = true;
+
+    setLyricsLoading(true);
+    api
+      .getLyrics(
+        currentTrack.videoId,
+        currentTrack.title,
+        currentTrack.artist,
+        currentTrack.durationSeconds
+      )
+      .then((res) => active && setLyrics(res))
+      .catch(() => active && setLyrics({ hasLyrics: false, lines: [] }))
+      .finally(() => active && setLyricsLoading(false));
+
+    setStreamMetaLoading(true);
+    api
+      .getStreamMeta(currentTrack.videoId)
+      .then((res) => active && setStreamMeta(res))
+      .catch(() => active && setStreamMeta(null))
+      .finally(() => active && setStreamMetaLoading(false));
+
+    return () => {
+      active = false;
+    };
+  }, [currentTrack?.videoId]);
+
+  // Core play function
+  const playTrackFromQueueIndex = useCallback(
+    (idx: number, targetQueue?: Track[]) => {
+      const q = targetQueue ?? queue;
+      const track = q[idx];
+      if (!track || !audioRef.current) return;
+
+      setCurrentIndex(idx);
+      setIsLoadingStream(true);
+      setErrorBanner(null);
+      setCurrentTime(0);
+      setDuration(track.durationSeconds || 0);
+
+      // Record in recently played
+      setRecentTracks((prev) => [track, ...prev.filter((t) => t.videoId !== track.videoId)].slice(0, 50));
+
+      const audio = audioRef.current;
+      audio.src = api.getStreamUrl(track.videoId);
+      audio.load();
+      audio
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          setIsLoadingStream(false);
+        })
+        .catch((err) => {
+          console.error('Audio play error:', err);
+          setIsPlaying(false);
+          setIsLoadingStream(false);
+        });
+    },
+    [queue]
+  );
+
+  // Play single track + optionally populate Up Next Radio
+  const handlePlayTrack = useCallback(
+    async (track: Track, listContext?: Track[]) => {
+      if (listContext && listContext.length > 0) {
+        const idx = listContext.findIndex((t) => t.videoId === track.videoId);
+        const startIdx = idx >= 0 ? idx : 0;
+        setQueue(listContext);
+        playTrackFromQueueIndex(startIdx, listContext);
+        return;
+      }
+
+      const initialQueue = [track];
+      setQueue(initialQueue);
+      playTrackFromQueueIndex(0, initialQueue);
+
+      if (autoplayRadio) {
+        try {
+          const upNext = await api.getUpNext(track.videoId);
+          if (upNext.tracks.length > 0) {
+            const deduped = upNext.tracks.filter((t) => t.videoId !== track.videoId);
+            setQueue([track, ...deduped]);
+          }
+        } catch {
+          // Up Next is best-effort
+        }
+      }
+    },
+    [autoplayRadio, playTrackFromQueueIndex]
+  );
+
+  const executeSearch = useCallback(
+    async (query: string, filter: 'all' | 'song' | 'album' | 'artist' | 'playlist' = 'all') => {
+      const q = query.trim();
+      if (!q) return;
+      setShowSuggestions(false);
+      setSearchInput(q);
+      setErrorBanner(null);
+
+      if (isYoutubeLinkOrId(q)) {
+        setDetailLoading(true);
+        try {
+          const resolved = await api.resolveLink(q);
+          if (resolved.type === 'playlist') {
+            setCollectionDetail(resolved.collection);
+            navigate({
+              view: 'playlist',
+              id: resolved.collection.id,
+              seedVideoId: resolved.startVideoId,
+            });
+            const tracks = resolved.collection.tracks;
+            if (tracks.length > 0) {
+              const startTrack =
+                (resolved.startVideoId &&
+                  tracks.find((t) => t.videoId === resolved.startVideoId)) ||
+                tracks[0];
+              void handlePlayTrack(startTrack, tracks);
+            }
+          } else if (resolved.type === 'album') {
+            navigate({ view: 'album', id: resolved.id });
+          } else if (resolved.type === 'artist') {
+            navigate({ view: 'artist', id: resolved.id });
+          } else if (resolved.type === 'track') {
+            void handlePlayTrack(resolved.track);
+          }
+        } catch (err: any) {
+          setErrorBanner(`Could not open YouTube link: ${err.message}`);
+        } finally {
+          setDetailLoading(false);
+        }
+        return;
+      }
+
+      navigate({ view: 'search', query: q, filter });
+      setSearchLoading(true);
+      try {
+        const res = await api.search(q, filter);
+        setSearchResults(res);
+      } catch (err: any) {
+        setErrorBanner(`Search failed: ${err.message}`);
+      } finally {
+        setSearchLoading(false);
+      }
+    },
+    [navigate, handlePlayTrack]
+  );
+
+  const handleAddToQueue = useCallback((track: Track) => {
+    setQueue((prev) => {
+      if (prev.some((t) => t.videoId === track.videoId)) return prev;
+      return [...prev, track];
+    });
+  }, []);
+
+  const handleNext = useCallback(async () => {
+    if (queue.length === 0) return;
+
+    if (repeat === 'one' && audioRef.current) {
+      audioRef.current.currentTime = 0;
+      audioRef.current.play().catch(() => {});
+      return;
+    }
+
+    if (shuffle && queue.length > 1) {
+      let nextIdx = Math.floor(Math.random() * queue.length);
+      if (nextIdx === currentIndex) nextIdx = (currentIndex + 1) % queue.length;
+      playTrackFromQueueIndex(nextIdx);
+      return;
+    }
+
+    if (currentIndex + 1 < queue.length) {
+      playTrackFromQueueIndex(currentIndex + 1);
+      return;
+    }
+
+    if (repeat === 'all') {
+      playTrackFromQueueIndex(0);
+      return;
+    }
+
+    // End of queue: fetch radio continuation if autoplayRadio enabled
+    if (autoplayRadio && currentTrack) {
+      try {
+        const upNext = await api.getUpNext(currentTrack.videoId);
+        const existingIds = new Set(queue.map((t) => t.videoId));
+        const fresh = upNext.tracks.filter((t) => !existingIds.has(t.videoId));
+        if (fresh.length > 0) {
+          const nextQueue = [...queue, ...fresh];
+          setQueue(nextQueue);
+          playTrackFromQueueIndex(currentIndex + 1, nextQueue);
+          return;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    setIsPlaying(false);
+  }, [queue, currentIndex, repeat, shuffle, autoplayRadio, currentTrack, playTrackFromQueueIndex]);
+
+  const handlePrev = useCallback(() => {
+    if (!audioRef.current || queue.length === 0) return;
+    if (audioRef.current.currentTime > 3) {
+      audioRef.current.currentTime = 0;
+      return;
+    }
+    const prevIdx = currentIndex > 0 ? currentIndex - 1 : queue.length - 1;
+    playTrackFromQueueIndex(prevIdx);
+  }, [queue.length, currentIndex, playTrackFromQueueIndex]);
+
+  const togglePlay = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack) return;
+    if (audio.paused) {
+      audio
+        .play()
+        .then(() => setIsPlaying(true))
+        .catch(() => {});
+    } else {
+      audio.pause();
+      setIsPlaying(false);
+    }
+  }, [currentTrack]);
+
+  // Sync volume/mute to audio element
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.volume = muted ? 0 : volume;
+    }
+  }, [volume, muted]);
+
+  // Media Session API for OS lock-screen / hardware media keys
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !currentTrack) return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album || 'YouTube Music (Audio-Only)',
+      artwork: currentTrack.thumbnail
+        ? [{ src: currentTrack.thumbnail, sizes: '512x512', type: 'image/jpeg' }]
+        : [],
+    });
+    navigator.mediaSession.setActionHandler('play', togglePlay);
+    navigator.mediaSession.setActionHandler('pause', togglePlay);
+    navigator.mediaSession.setActionHandler('previoustrack', handlePrev);
+    navigator.mediaSession.setActionHandler('nexttrack', () => {
+      void handleNext();
+    });
+    navigator.mediaSession.setActionHandler('seekto', (details) => {
+      if (audioRef.current && details.seekTime !== undefined) {
+        audioRef.current.currentTime = details.seekTime;
+      }
+    });
+  }, [currentTrack, togglePlay, handlePrev, handleNext]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key.toLowerCase() === 'n') {
+        void handleNext();
+      } else if (e.key.toLowerCase() === 'p') {
+        handlePrev();
+      } else if (e.key.toLowerCase() === 'm') {
+        setMuted((m) => !m);
+      } else if (e.key.toLowerCase() === 's') {
+        setShuffle((s) => !s);
+      } else if (e.key.toLowerCase() === 'r') {
+        setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [togglePlay, handleNext, handlePrev]);
+
+  const toggleLike = useCallback((track: Track) => {
+    setLikedTracks((prev) => {
+      const exists = prev.some((t) => t.videoId === track.videoId);
+      if (exists) return prev.filter((t) => t.videoId !== track.videoId);
+      return [track, ...prev];
+    });
+  }, []);
+
+  const createPlaylist = (name: string, initialTrack?: Track) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    const created: UserPlaylist = {
+      id: `pl_${Date.now()}`,
+      name: trimmed,
+      createdAt: Date.now(),
+      tracks: initialTrack ? [initialTrack] : [],
+    };
+    setUserPlaylists((prev) => [...prev, created]);
+    setNewPlaylistName('');
+    if (initialTrack) setPlaylistModalTrack(null);
+  };
+
+  const addTrackToUserPlaylist = (playlistId: string, track: Track) => {
+    setUserPlaylists((prev) =>
+      prev.map((pl) => {
+        if (pl.id !== playlistId) return pl;
+        if (pl.tracks.some((t) => t.videoId === track.videoId)) return pl;
+        return { ...pl, tracks: [...pl.tracks, track] };
+      })
+    );
+    setPlaylistModalTrack(null);
+  };
+
+  const removeUserPlaylist = (playlistId: string) => {
+    setUserPlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+    if (route.view === 'user-playlist' && route.id === playlistId) {
+      setRoute({ view: 'home' });
+    }
+  };
+
+  const renderSection = (section: HomeSection) => (
+    <div key={section.title} style={{ marginBottom: 32 }}>
+      <h2 className="section-heading">{section.title}</h2>
+      <div className="card-grid">
+        {section.items.map((item, idx) => {
+          if (item.kind === 'song') {
+            const t = item.data;
+            return (
+              <div
+                key={`${t.videoId}-${idx}`}
+                className="media-card"
+                onClick={() => void handlePlayTrack(t)}
+              >
+                <div className="card-art-wrap">
+                  <img src={t.thumbnail} alt={t.title} className="card-art" loading="lazy" />
+                  <button
+                    className="card-play-fab"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handlePlayTrack(t);
+                    }}
+                  >
+                    <Play size={18} fill="currentColor" style={{ marginLeft: 2 }} />
+                  </button>
+                </div>
+                <div className="card-title">{t.title}</div>
+                <div className="card-sub">{t.artist}</div>
+              </div>
+            );
+          }
+
+          if (item.kind === 'album') {
+            const a = item.data;
+            return (
+              <div
+                key={`${a.browseId}-${idx}`}
+                className="media-card"
+                onClick={() => navigate({ view: 'album', id: a.browseId })}
+              >
+                <div className="card-art-wrap">
+                  <img src={a.thumbnail} alt={a.title} className="card-art" loading="lazy" />
+                </div>
+                <div className="card-title">{a.title}</div>
+                <div className="card-sub">
+                  Album • {a.artist}
+                </div>
+              </div>
+            );
+          }
+
+          const p = item.data;
+          return (
+            <div
+              key={`${p.browseId}-${idx}`}
+              className="media-card"
+              onClick={() => navigate({ view: 'playlist', id: p.browseId })}
+            >
+              <div className="card-art-wrap">
+                <img src={p.thumbnail} alt={p.title} className="card-art" loading="lazy" />
+              </div>
+              <div className="card-title">{p.title}</div>
+              <div className="card-sub">{p.author || 'Playlist'}</div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="app-shell">
+      {/* Dynamic ambient glow behind app based on current track */}
+      <div
+        className="ambient-backdrop"
+        style={{
+          background: currentTrack
+            ? `radial-gradient(circle at 20% 20%, rgba(255,45,85,0.45), transparent 50%), url(${currentTrack.thumbnail}) center/cover no-repeat`
+            : 'radial-gradient(circle at 15% 15%, rgba(255,45,85,0.22), transparent 55%)',
+        }}
+      />
+
+      {/* Hidden HTML5 Audio Element (Zero video, zero ads!) */}
+      <audio
+        ref={audioRef}
+        preload="auto"
+        onTimeUpdate={() => {
+          if (audioRef.current) setCurrentTime(audioRef.current.currentTime);
+        }}
+        onLoadedMetadata={() => {
+          if (audioRef.current && Number.isFinite(audioRef.current.duration)) {
+            setDuration(audioRef.current.duration);
+          }
+          setIsLoadingStream(false);
+        }}
+        onWaiting={() => setIsLoadingStream(true)}
+        onPlaying={() => {
+          setIsLoadingStream(false);
+          setIsPlaying(true);
+        }}
+        onPause={() => setIsPlaying(false)}
+        onEnded={() => {
+          void handleNext();
+        }}
+        onError={() => {
+          setIsLoadingStream(false);
+          setIsPlaying(false);
+          setErrorBanner('Audio stream failed or expired. Try playing again or skipping to the next track.');
+        }}
+      />
+
+      {/* Sidebar */}
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-logo">
+            <Music2 size={18} color="#fff" />
+          </div>
+          <div>
+            <div className="brand-name">Sonata YT</div>
+            <span className="brand-tag">Audio-Only • Ad-Free</span>
+          </div>
+        </div>
+
+        <nav className="nav-group">
+          <div className="nav-label">Discover</div>
+          <button
+            className={`nav-btn ${route.view === 'home' ? 'active' : ''}`}
+            onClick={() => navigate({ view: 'home' })}
+          >
+            <Home size={18} /> Home
+          </button>
+          <button
+            className={`nav-btn ${route.view === 'explore' ? 'active' : ''}`}
+            onClick={() => navigate({ view: 'explore' })}
+          >
+            <Compass size={18} /> Explore
+          </button>
+          <button
+            className={`nav-btn ${route.view === 'research' ? 'active' : ''}`}
+            onClick={() => navigate({ view: 'research' })}
+          >
+            <Cpu size={18} /> Architecture &amp; Methods
+          </button>
+        </nav>
+
+        <nav className="nav-group">
+          <div className="nav-label">Your Library</div>
+          <button
+            className={`nav-btn ${route.view === 'liked' ? 'active' : ''}`}
+            onClick={() => navigate({ view: 'liked' })}
+          >
+            <Heart size={18} /> Liked Songs ({likedTracks.length})
+          </button>
+          <button
+            className={`nav-btn ${route.view === 'recent' ? 'active' : ''}`}
+            onClick={() => navigate({ view: 'recent' })}
+          >
+            <Disc3 size={18} /> Recently Played
+          </button>
+        </nav>
+
+        <div className="nav-group" style={{ flex: 1 }}>
+          <div className="playlist-header">
+            <span className="nav-label" style={{ padding: 0 }}>
+              Playlists
+            </span>
+            <button
+              className="icon-btn-sm"
+              onClick={() => {
+                const name = window.prompt('New playlist name:');
+                if (name) createPlaylist(name);
+              }}
+              title="Create local playlist"
+            >
+              <Plus size={16} />
+            </button>
+          </div>
+          {userPlaylists.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', padding: '6px 12px' }}>
+              Click + to create a playlist
+            </div>
+          ) : (
+            userPlaylists.map((pl) => (
+              <div
+                key={pl.id}
+                className={`nav-btn ${route.view === 'user-playlist' && route.id === pl.id ? 'active' : ''}`}
+                style={{ justifyContent: 'space-between' }}
+                onClick={() => navigate({ view: 'user-playlist', id: pl.id })}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+                  <Library size={16} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {pl.name}
+                  </span>
+                </span>
+                <button
+                  className="icon-btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeUserPlaylist(pl.id);
+                  }}
+                  title="Delete playlist"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="main-area">
+        <header className="topbar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flex: 1 }}>
+            {historyStack.length > 0 && (
+              <button className="icon-btn-sm" onClick={goBack} title="Back">
+                <ArrowLeft size={18} />
+              </button>
+            )}
+
+            <div className="search-wrap">
+              <form
+                className="search-input-box"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void executeSearch(searchInput, 'all');
+                }}
+              >
+                <Search size={17} style={{ color: 'var(--text-muted)' }} />
+                <input
+                  className="search-input"
+                  placeholder="Search songs, artists, or paste a YouTube / YT Music link..."
+                  value={searchInput}
+                  onFocus={() => setShowSuggestions(true)}
+                  onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
+                  onChange={(e) => {
+                    setSearchInput(e.target.value);
+                    setShowSuggestions(true);
+                  }}
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    className="icon-btn-sm"
+                    onClick={() => {
+                      setSearchInput('');
+                      setSuggestions([]);
+                    }}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </form>
+
+              {showSuggestions && suggestions.length > 0 && (
+                <div className="suggestions-dropdown">
+                  {suggestions.map((s) => (
+                    <button
+                      key={s}
+                      className="suggestion-item"
+                      onMouseDown={() => void executeSearch(s, 'all')}
+                    >
+                      <Search size={14} style={{ color: 'var(--text-muted)' }} />
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="status-pills">
+            <span className="pill-badge emerald" title="Video stream stripped; adaptive audio only">
+              <Volume2 size={14} />
+              0 Video Bytes
+            </span>
+            <span className="pill-badge emerald" title="Ad pods bypassed via direct InnerTube audio stream">
+              <ShieldCheck size={14} />
+              Ad-Free
+            </span>
+          </div>
+        </header>
+
+        {errorBanner && (
+          <div
+            style={{
+              background: 'rgba(239, 68, 68, 0.16)',
+              borderBottom: '1px solid rgba(239, 68, 68, 0.35)',
+              padding: '9px 24px',
+              fontSize: 13,
+              color: '#fca5a5',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+            }}
+          >
+            <span>{errorBanner}</span>
+            <button onClick={() => setErrorBanner(null)}>
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
+        <div className="content-body">
+          <div className="scroll-view">
+            {/* HOME VIEW */}
+            {route.view === 'home' && (
+              <div>
+                <div className="hero-banner" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                  <div>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        color: '#34d399',
+                        marginBottom: 8,
+                      }}
+                    >
+                      <Sparkles size={14} />
+                      DIRECT INNERTUBE ADAPTIVE AUDIO
+                    </div>
+                    <h1 style={{ fontSize: 28, fontWeight: 800, letterSpacing: '-0.03em' }}>
+                      Pure Music. Zero Video. Zero Ads.
+                    </h1>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 6, maxWidth: 620 }}>
+                      Streams Opus &amp; AAC audio directly from YouTube Music via InnerTube without
+                      iframe embeds, video bandwidth, or ad manifests.
+                    </p>
+                    <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
+                      <button
+                        className="btn-primary"
+                        onClick={() => void executeSearch('lo-fi chill beats', 'song')}
+                      >
+                        <Search size={15} /> Try Quick Search
+                      </button>
+                      <button
+                        className="btn-secondary"
+                        onClick={() => navigate({ view: 'research' })}
+                      >
+                        <Cpu size={15} /> View How It Works
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {homeLoading ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}>
+                    <div className="spinner" />
+                  </div>
+                ) : homeSections.length > 0 ? (
+                  homeSections.map(renderSection)
+                ) : (
+                  <div style={{ color: 'var(--text-muted)', padding: 24 }}>
+                    No home recommendations returned. Use the search bar above to find any track!
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* EXPLORE VIEW */}
+            {route.view === 'explore' && (
+              <div>
+                <h1 className="section-heading" style={{ fontSize: 26 }}>
+                  Explore Music
+                </h1>
+                {exploreLoading ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}>
+                    <div className="spinner" />
+                  </div>
+                ) : (
+                  exploreSections.map(renderSection)
+                )}
+              </div>
+            )}
+
+            {/* SEARCH VIEW */}
+            {route.view === 'search' && (
+              <div>
+                <h1 className="section-heading" style={{ fontSize: 24 }}>
+                  Results for “{route.query}”
+                </h1>
+                <div className="filter-tabs">
+                  {(['all', 'song', 'album', 'artist', 'playlist'] as const).map((f) => (
+                    <button
+                      key={f}
+                      className={`filter-tab ${route.filter === f ? 'active' : ''}`}
+                      onClick={() => void executeSearch(route.query, f)}
+                    >
+                      {f === 'all' ? 'All' : `${f.charAt(0).toUpperCase() + f.slice(1)}s`}
+                    </button>
+                  ))}
+                </div>
+
+                {searchLoading ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}>
+                    <div className="spinner" />
+                  </div>
+                ) : searchResults ? (
+                  <div>
+                    {searchResults.songs.length > 0 && (
+                      <div style={{ marginBottom: 32 }}>
+                        <h2 className="section-heading">Songs</h2>
+                        <div className="track-list">
+                          {searchResults.songs.map((song, i) => (
+                            <TrackRow
+                              key={`${song.videoId}-${i}`}
+                              track={song}
+                              index={i}
+                              isCurrent={currentTrack?.videoId === song.videoId}
+                              isPlaying={isPlaying}
+                              isLiked={likedIds.has(song.videoId)}
+                              onPlay={(t) => void handlePlayTrack(t, searchResults.songs)}
+                              onAddToQueue={(t) => setPlaylistModalTrack(t)}
+                              onToggleLike={toggleLike}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {searchResults.albums.length > 0 && (
+                      <div style={{ marginBottom: 32 }}>
+                        <h2 className="section-heading">Albums</h2>
+                        <div className="card-grid">
+                          {searchResults.albums.map((a: AlbumSummary) => (
+                            <div
+                              key={a.browseId}
+                              className="media-card"
+                              onClick={() => navigate({ view: 'album', id: a.browseId })}
+                            >
+                              <div className="card-art-wrap">
+                                <img src={a.thumbnail} alt={a.title} className="card-art" />
+                              </div>
+                              <div className="card-title">{a.title}</div>
+                              <div className="card-sub">
+                                {a.artist} {a.year ? `• ${a.year}` : ''}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {searchResults.artists.length > 0 && (
+                      <div style={{ marginBottom: 32 }}>
+                        <h2 className="section-heading">Artists</h2>
+                        <div className="card-grid">
+                          {searchResults.artists.map((ar) => (
+                            <div
+                              key={ar.browseId}
+                              className="media-card"
+                              onClick={() => navigate({ view: 'artist', id: ar.browseId })}
+                            >
+                              <div className="card-art-wrap round">
+                                <img src={ar.thumbnail} alt={ar.name} className="card-art" />
+                              </div>
+                              <div className="card-title" style={{ textAlign: 'center' }}>
+                                {ar.name}
+                              </div>
+                              <div className="card-sub" style={{ textAlign: 'center' }}>
+                                {ar.subscribers || 'Artist'}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {searchResults.playlists.length > 0 && (
+                      <div style={{ marginBottom: 32 }}>
+                        <h2 className="section-heading">Playlists</h2>
+                        <div className="card-grid">
+                          {searchResults.playlists.map((pl: PlaylistSummary) => (
+                            <div
+                              key={pl.browseId}
+                              className="media-card"
+                              onClick={() => navigate({ view: 'playlist', id: pl.browseId })}
+                            >
+                              <div className="card-art-wrap">
+                                <img src={pl.thumbnail} alt={pl.title} className="card-art" />
+                              </div>
+                              <div className="card-title">{pl.title}</div>
+                              <div className="card-sub">{pl.author || 'Playlist'}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {/* ALBUM / PLAYLIST DETAIL */}
+            {(route.view === 'album' || route.view === 'playlist') && (
+              <div>
+                {detailLoading ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}>
+                    <div className="spinner" />
+                  </div>
+                ) : collectionDetail ? (
+                  <div>
+                    <div className="hero-banner">
+                      <img
+                        src={collectionDetail.thumbnail}
+                        alt={collectionDetail.title}
+                        className="hero-art"
+                      />
+                      <div>
+                        <span className="brand-tag" style={{ marginBottom: 8 }}>
+                          {collectionDetail.kind}
+                        </span>
+                        <h1 style={{ fontSize: 28, fontWeight: 800, letterSpacing: '-0.02em' }}>
+                          {collectionDetail.title}
+                        </h1>
+                        {collectionDetail.subtitle && (
+                          <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 6 }}>
+                            {collectionDetail.subtitle}
+                          </p>
+                        )}
+                        <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
+                          <button
+                            className="btn-primary"
+                            disabled={collectionDetail.tracks.length === 0}
+                            onClick={() =>
+                              collectionDetail.tracks[0] &&
+                              void handlePlayTrack(
+                                collectionDetail.tracks[0],
+                                collectionDetail.tracks
+                              )
+                            }
+                          >
+                            <Play size={16} fill="currentColor" /> Play All
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="track-list">
+                      {collectionDetail.tracks.map((t, i) => (
+                        <TrackRow
+                          key={`${t.videoId}-${i}`}
+                          track={t}
+                          index={i}
+                          isCurrent={currentTrack?.videoId === t.videoId}
+                          isPlaying={isPlaying}
+                          isLiked={likedIds.has(t.videoId)}
+                          onPlay={(tr) => void handlePlayTrack(tr, collectionDetail.tracks)}
+                          onAddToQueue={handleAddToQueue}
+                          onToggleLike={toggleLike}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {/* ARTIST DETAIL */}
+            {route.view === 'artist' && (
+              <div>
+                {detailLoading ? (
+                  <div style={{ display: 'flex', justifyContent: 'center', padding: 48 }}>
+                    <div className="spinner" />
+                  </div>
+                ) : artistDetail ? (
+                  <div>
+                    <div className="hero-banner">
+                      <img
+                        src={artistDetail.thumbnail}
+                        alt={artistDetail.name}
+                        className="hero-art"
+                        style={{ borderRadius: '50%' }}
+                      />
+                      <div>
+                        <span className="brand-tag" style={{ marginBottom: 8 }}>
+                          Artist
+                        </span>
+                        <h1 style={{ fontSize: 32, fontWeight: 800 }}>{artistDetail.name}</h1>
+                        {artistDetail.subscribers && (
+                          <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 4 }}>
+                            {artistDetail.subscribers}
+                          </p>
+                        )}
+                        {artistDetail.topSongs.length > 0 && (
+                          <button
+                            className="btn-primary"
+                            style={{ marginTop: 14 }}
+                            onClick={() =>
+                              void handlePlayTrack(
+                                artistDetail.topSongs[0],
+                                artistDetail.topSongs
+                              )
+                            }
+                          >
+                            <Play size={16} fill="currentColor" /> Play Top Songs
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {artistDetail.topSongs.length > 0 && (
+                      <div style={{ marginBottom: 32 }}>
+                        <h2 className="section-heading">Top Songs</h2>
+                        <div className="track-list">
+                          {artistDetail.topSongs.map((t, i) => (
+                            <TrackRow
+                              key={`${t.videoId}-${i}`}
+                              track={t}
+                              index={i}
+                              isCurrent={currentTrack?.videoId === t.videoId}
+                              isPlaying={isPlaying}
+                              isLiked={likedIds.has(t.videoId)}
+                              onPlay={(tr) => void handlePlayTrack(tr, artistDetail.topSongs)}
+                              onAddToQueue={handleAddToQueue}
+                              onToggleLike={toggleLike}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {artistDetail.albums.length > 0 && (
+                      <div>
+                        <h2 className="section-heading">Albums</h2>
+                        <div className="card-grid">
+                          {artistDetail.albums.map((a) => (
+                            <div
+                              key={a.browseId}
+                              className="media-card"
+                              onClick={() => navigate({ view: 'album', id: a.browseId })}
+                            >
+                              <div className="card-art-wrap">
+                                <img src={a.thumbnail} alt={a.title} className="card-art" />
+                              </div>
+                              <div className="card-title">{a.title}</div>
+                              <div className="card-sub">{a.year || 'Album'}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            )}
+
+            {/* LIKED SONGS */}
+            {route.view === 'liked' && (
+              <div>
+                <div className="hero-banner">
+                  <div
+                    className="hero-art"
+                    style={{
+                      background: 'linear-gradient(135deg, #ff2d55, #7928ca)',
+                      display: 'grid',
+                      placeItems: 'center',
+                    }}
+                  >
+                    <Heart size={56} color="#fff" fill="#fff" />
+                  </div>
+                  <div>
+                    <h1 style={{ fontSize: 28, fontWeight: 800 }}>Liked Songs</h1>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 6 }}>
+                      {likedTracks.length} saved tracks (stored locally in your browser)
+                    </p>
+                    {likedTracks.length > 0 && (
+                      <button
+                        className="btn-primary"
+                        style={{ marginTop: 14 }}
+                        onClick={() => void handlePlayTrack(likedTracks[0], likedTracks)}
+                      >
+                        <Play size={16} fill="currentColor" /> Play All
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {likedTracks.length === 0 ? (
+                  <div style={{ color: 'var(--text-muted)', padding: 24 }}>
+                    No liked songs yet. Click the heart icon on any track to save it here.
+                  </div>
+                ) : (
+                  <div className="track-list">
+                    {likedTracks.map((t, i) => (
+                      <TrackRow
+                        key={t.videoId}
+                        track={t}
+                        index={i}
+                        isCurrent={currentTrack?.videoId === t.videoId}
+                        isPlaying={isPlaying}
+                        isLiked={true}
+                        onPlay={(tr) => void handlePlayTrack(tr, likedTracks)}
+                        onAddToQueue={handleAddToQueue}
+                        onToggleLike={toggleLike}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* RECENTLY PLAYED */}
+            {route.view === 'recent' && (
+              <div>
+                <h1 className="section-heading" style={{ fontSize: 24 }}>
+                  Recently Played
+                </h1>
+                {recentTracks.length === 0 ? (
+                  <div style={{ color: 'var(--text-muted)', padding: 24 }}>
+                    Tracks you play will appear here.
+                  </div>
+                ) : (
+                  <div className="track-list">
+                    {recentTracks.map((t, i) => (
+                      <TrackRow
+                        key={t.videoId}
+                        track={t}
+                        index={i}
+                        isCurrent={currentTrack?.videoId === t.videoId}
+                        isPlaying={isPlaying}
+                        isLiked={likedIds.has(t.videoId)}
+                        onPlay={(tr) => void handlePlayTrack(tr, recentTracks)}
+                        onAddToQueue={handleAddToQueue}
+                        onToggleLike={toggleLike}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* USER LOCAL PLAYLIST */}
+            {route.view === 'user-playlist' && (
+              (() => {
+                const pl = userPlaylists.find((p) => p.id === route.id);
+                if (!pl) return null;
+                return (
+                  <div>
+                    <div className="hero-banner">
+                      <div
+                        className="hero-art"
+                        style={{
+                          background: 'linear-gradient(135deg, #27272a, #3f3f46)',
+                          display: 'grid',
+                          placeItems: 'center',
+                        }}
+                      >
+                        <ListMusic size={54} color="#fff" />
+                      </div>
+                      <div>
+                        <span className="brand-tag" style={{ marginBottom: 8 }}>
+                          Local Playlist
+                        </span>
+                        <h1 style={{ fontSize: 28, fontWeight: 800 }}>{pl.name}</h1>
+                        <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginTop: 6 }}>
+                          {pl.tracks.length} tracks
+                        </p>
+                        {pl.tracks.length > 0 && (
+                          <button
+                            className="btn-primary"
+                            style={{ marginTop: 14 }}
+                            onClick={() => void handlePlayTrack(pl.tracks[0], pl.tracks)}
+                          >
+                            <Play size={16} fill="currentColor" /> Play All
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {pl.tracks.length === 0 ? (
+                      <div style={{ color: 'var(--text-muted)', padding: 24 }}>
+                        Empty playlist. Click the + queue/playlist icon on any search song to add tracks!
+                      </div>
+                    ) : (
+                      <div className="track-list">
+                        {pl.tracks.map((t, i) => (
+                          <TrackRow
+                            key={t.videoId}
+                            track={t}
+                            index={i}
+                            isCurrent={currentTrack?.videoId === t.videoId}
+                            isPlaying={isPlaying}
+                            isLiked={likedIds.has(t.videoId)}
+                            onPlay={(tr) => void handlePlayTrack(tr, pl.tracks)}
+                            onAddToQueue={handleAddToQueue}
+                            onToggleLike={toggleLike}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            )}
+
+            {/* ARCHITECTURE & RESEARCH */}
+            {route.view === 'research' && <ResearchView />}
+          </div>
+
+          {/* Right Side Drawer */}
+          {activeDrawer && (
+            <SideDrawer
+              activeTab={activeDrawer}
+              onChangeTab={setActiveDrawer}
+              onClose={() => setActiveDrawer(null)}
+              queue={queue}
+              currentIndex={currentIndex}
+              autoplayRadio={autoplayRadio}
+              onToggleAutoplay={() => setAutoplayRadio((a) => !a)}
+              onSelectQueueIndex={(idx) => playTrackFromQueueIndex(idx)}
+              onRemoveQueueIndex={(idx) => {
+                setQueue((prev) => prev.filter((_, i) => i !== idx));
+                if (idx < currentIndex) setCurrentIndex((c) => c - 1);
+              }}
+              lyrics={lyrics}
+              lyricsLoading={lyricsLoading}
+              currentTime={currentTime}
+              duration={duration || currentTrack?.durationSeconds || 0}
+              isPlaying={isPlaying}
+              onSeek={(sec) => {
+                if (audioRef.current) {
+                  audioRef.current.currentTime = sec;
+                  setCurrentTime(sec);
+                }
+              }}
+              streamMeta={streamMeta}
+              streamMetaLoading={streamMetaLoading}
+            />
+          )}
+        </div>
+      </main>
+
+      {/* Bottom Player Bar */}
+      <PlayerBar
+        currentTrack={currentTrack}
+        isPlaying={isPlaying}
+        isLoadingStream={isLoadingStream}
+        currentTime={currentTime}
+        duration={duration}
+        volume={volume}
+        muted={muted}
+        shuffle={shuffle}
+        repeat={repeat}
+        isLiked={currentTrack ? likedIds.has(currentTrack.videoId) : false}
+        activeDrawer={activeDrawer}
+        onTogglePlay={togglePlay}
+        onPrev={handlePrev}
+        onNext={() => void handleNext()}
+        onSeek={(sec) => {
+          if (audioRef.current) {
+            audioRef.current.currentTime = sec;
+            setCurrentTime(sec);
+          }
+        }}
+        onVolumeChange={(v) => {
+          setVolume(v);
+          if (v > 0 && muted) setMuted(false);
+        }}
+        onToggleMute={() => setMuted((m) => !m)}
+        onToggleShuffle={() => setShuffle((s) => !s)}
+        onCycleRepeat={() =>
+          setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))
+        }
+        onToggleLike={() => currentTrack && toggleLike(currentTrack)}
+        onToggleDrawer={(tab) =>
+          setActiveDrawer((curr) => (curr === tab ? null : tab))
+        }
+      />
+
+      {/* Add to Playlist / Queue Modal */}
+      {playlistModalTrack && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.65)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 100,
+          }}
+          onClick={() => setPlaylistModalTrack(null)}
+        >
+          <div
+            style={{
+              width: 360,
+              background: '#16161d',
+              border: '1px solid var(--border-strong)',
+              borderRadius: 16,
+              padding: 20,
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h3 style={{ fontSize: 16, fontWeight: 700 }}>Add Track</h3>
+              <button className="icon-btn-sm" onClick={() => setPlaylistModalTrack(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <button
+              className="btn-secondary"
+              style={{ width: '100%', justifyContent: 'center', marginBottom: 14 }}
+              onClick={() => {
+                handleAddToQueue(playlistModalTrack);
+                setPlaylistModalTrack(null);
+              }}
+            >
+              Add to Up Next Queue
+            </button>
+            <div style={{ fontSize: 12, color: 'var(--text-muted)', marginBottom: 8 }}>
+              Or save to a playlist:
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+              {userPlaylists.map((pl) => (
+                <button
+                  key={pl.id}
+                  className="nav-btn"
+                  onClick={() => addTrackToUserPlaylist(pl.id, playlistModalTrack)}
+                >
+                  <ListMusic size={15} /> {pl.name}
+                </button>
+              ))}
+            </div>
+            <form
+              style={{ display: 'flex', gap: 8 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                createPlaylist(newPlaylistName, playlistModalTrack);
+              }}
+            >
+              <input
+                className="search-input-box"
+                style={{ flex: 1, borderRadius: 10, padding: '8px 12px', fontSize: 13 }}
+                placeholder="New playlist name..."
+                value={newPlaylistName}
+                onChange={(e) => setNewPlaylistName(e.target.value)}
+              />
+              <button type="submit" className="btn-primary" style={{ borderRadius: 10, padding: '8px 14px' }}>
+                Create
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
