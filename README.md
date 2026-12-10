@@ -1,4 +1,4 @@
-# Sonata YT — Ad-Free, Audio-Only YouTube Music Web Player
+# EasyMusic — Ad-Free, Audio-Only YouTube Music Web Player
 
 A modern full-stack web application that streams **YouTube Music audio only** — with **zero video bandwidth** and **zero ads**.
 

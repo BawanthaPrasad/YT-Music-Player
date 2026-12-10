@@ -587,6 +587,6 @@ app.get('/{*splat}', (req, res, next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`Sonata YT Music Audio Server listening on http://localhost:${PORT}`);
+  console.log(`EasyMusic Audio Server listening on http://localhost:${PORT}`);
   warmUpInnertube();
 });

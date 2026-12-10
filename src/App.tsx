@@ -57,13 +57,13 @@ function isYoutubeLinkOrId(input: string): boolean {
   );
 }
 
-const STORAGE_LIKED = 'sonata_liked_tracks_v1';
-const STORAGE_RECENT = 'sonata_recent_tracks_v1';
-const STORAGE_PLAYLISTS = 'sonata_user_playlists_v1';
+const STORAGE_LIKED = 'easymusic_liked_tracks_v1';
+const STORAGE_RECENT = 'easymusic_recent_tracks_v1';
+const STORAGE_PLAYLISTS = 'easymusic_user_playlists_v1';
 
-function readStorage<T>(key: string, fallback: T): T {
+function readStorage<T>(key: string, fallback: T, legacyKey?: string): T {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(key) ?? (legacyKey ? localStorage.getItem(legacyKey) : null);
     return raw ? (JSON.parse(raw) as T) : fallback;
   } catch {
     return fallback;
@@ -110,13 +110,13 @@ export default function App() {
 
   // Library state (persisted locally)
   const [likedTracks, setLikedTracks] = useState<Track[]>(() =>
-    readStorage<Track[]>(STORAGE_LIKED, [])
+    readStorage<Track[]>(STORAGE_LIKED, [], 'sonata_liked_tracks_v1')
   );
   const [recentTracks, setRecentTracks] = useState<Track[]>(() =>
-    readStorage<Track[]>(STORAGE_RECENT, [])
+    readStorage<Track[]>(STORAGE_RECENT, [], 'sonata_recent_tracks_v1')
   );
   const [userPlaylists, setUserPlaylists] = useState<UserPlaylist[]>(() =>
-    readStorage<UserPlaylist[]>(STORAGE_PLAYLISTS, [])
+    readStorage<UserPlaylist[]>(STORAGE_PLAYLISTS, [], 'sonata_user_playlists_v1')
   );
 
   useEffect(() => {
@@ -695,7 +695,7 @@ export default function App() {
             <Music2 size={18} color="#fff" />
           </div>
           <div>
-            <div className="brand-name">Sonata YT</div>
+            <div className="brand-name">EasyMusic</div>
             <span className="brand-tag">Audio-Only • Ad-Free</span>
           </div>
         </div>
