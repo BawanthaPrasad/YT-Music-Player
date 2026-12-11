@@ -52,6 +52,8 @@ To build the Windows installer on Windows:
 
 The installer contains the public Firebase client configuration needed to connect every copy to the same Firebase project. `.env.local` itself is not packaged or committed. The installer is unsigned, so Windows may show a SmartScreen warning. Friends do not need Node.js or this repository installed.
 
+The desktop backend stores the `youtubei.js` persistent cache under the current Windows user's EasyMusic application data directory, not inside the read-only packaged application archive.
+
 ### Production Build
 
 ```bash

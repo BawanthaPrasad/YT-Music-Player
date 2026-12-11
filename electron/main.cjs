@@ -6,6 +6,7 @@ let server;
 let appUrl;
 
 async function startBackend() {
+  process.env.EASYMUSIC_CACHE_DIR = path.join(app.getPath('userData'), 'youtubei-cache');
   const serverEntry = path.join(app.getAppPath(), 'dist-server', 'index.js');
   const serverModule = await import(pathToFileURL(serverEntry).href);
   server = await serverModule.startServer(0, 'localhost');
