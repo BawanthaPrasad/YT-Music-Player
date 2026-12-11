@@ -73,7 +73,7 @@ let ytPromise: Promise<Innertube> | null = null;
 export async function getInnertube(): Promise<Innertube> {
   if (!ytPromise) {
     ytPromise = Innertube.create({
-      cache: new UniversalCache(true),
+      cache: new UniversalCache(true, process.env.EASYMUSIC_CACHE_DIR),
       generate_session_locally: true,
       retrieve_player: true,
     });
