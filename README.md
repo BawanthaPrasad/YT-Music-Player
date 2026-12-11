@@ -39,6 +39,19 @@ Jam rooms use Firebase Google Authentication and Realtime Database for live room
 
 Firebase Web app configuration is public client configuration; database access must be protected by the included rules. Room codes act as invite codes: anyone who knows one can join with a Google-authenticated account. Members can add tracks, and only the host can change playback. When the host disconnects or leaves, the room is deleted. This initial version keeps room state in the Realtime Database only while the host is connected.
 
+## Windows Desktop Installer
+
+The desktop installer starts the Express music service on loopback and opens the player in the user's normal browser. Using the normal browser keeps Google sign-in compatible with Firebase's OAuth flow. Each friend runs their own copy; Firebase synchronizes Jam rooms, not audio.
+
+To build the Windows installer on Windows:
+
+1. Configure `.env.local` with the Firebase Web app values as described above. Vite embeds these public client settings into the built frontend; do not put server secrets in `VITE_*` variables.
+2. Run `npm install`.
+3. Run `npm run dist:win`.
+4. Share `release/EasyMusic-Setup-1.0.0.exe` with friends. They install it, launch EasyMusic, click **Open EasyMusic**, and sign in with Google. The `localhost` domain must be authorized in Firebase Authentication.
+
+The installer contains the public Firebase client configuration needed to connect every copy to the same Firebase project. `.env.local` itself is not packaged or committed. The installer is unsigned, so Windows may show a SmartScreen warning. Friends do not need Node.js or this repository installed.
+
 ### Production Build
 
 ```bash

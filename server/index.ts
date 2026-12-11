@@ -3,6 +3,7 @@ import cors from 'cors';
 import { Readable } from 'node:stream';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Server } from 'node:http';
 import { YTNodes } from 'youtubei.js';
 import {
   extractPanelTracks,
@@ -586,7 +587,22 @@ app.get('/{*splat}', (req, res, next) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`EasyMusic Audio Server listening on http://localhost:${PORT}`);
-  warmUpInnertube();
-});
+export function startServer(port = PORT, host?: string): Promise<Server> {
+  return new Promise((resolve, reject) => {
+    const server = host
+      ? app.listen(port, host)
+      : app.listen(port);
+    server.once('error', reject);
+    server.once('listening', () => {
+      const address = server.address();
+      const actualPort = address && typeof address !== 'string' ? address.port : port;
+      console.log(`EasyMusic Audio Server listening on http://${host || 'localhost'}:${actualPort}`);
+      warmUpInnertube();
+      resolve(server);
+    });
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void startServer();
+}
