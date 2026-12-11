@@ -27,6 +27,18 @@ npm run dev
 - **Frontend (Vite):** `http://localhost:5173`
 - **Backend API & Stream Proxy (Express):** `http://localhost:3001`
 
+## Jam Rooms (Firebase)
+
+Jam rooms use Firebase Google Authentication and Realtime Database for live room membership, the shared queue, and host-controlled playback. Music is still played by each listener's browser; Firebase does not relay audio.
+
+1. Create a Firebase project, register a Web app, enable **Authentication → Google**, and create a **Realtime Database**.
+2. In Firebase Database → Rules, publish the rules from [`database.rules.json`](./database.rules.json).
+3. Copy `.env.example` to `.env.local` and fill in the Firebase Web app values, including the Realtime Database URL.
+4. In Authentication → Settings → Authorized domains, make sure your app hostname is listed (for local development, add `localhost` if it is missing).
+5. Restart the Vite development server (`npm run dev`) and open **Listen together** in the sidebar, then choose **Continue with Google**.
+
+Firebase Web app configuration is public client configuration; database access must be protected by the included rules. Room codes act as invite codes: anyone who knows one can join with a Google-authenticated account. Members can add tracks, and only the host can change playback. When the host disconnects or leaves, the room is deleted. This initial version keeps room state in the Realtime Database only while the host is connected.
+
 ### Production Build
 
 ```bash
