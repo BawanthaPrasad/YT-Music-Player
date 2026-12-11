@@ -11,6 +11,7 @@ import {
   Music2,
   Play,
   Plus,
+  Radio,
   Search,
   ShieldCheck,
   Sparkles,
@@ -23,6 +24,8 @@ import { PlayerBar, type DrawerTab, type RepeatMode } from './components/PlayerB
 import { ResearchView } from './components/ResearchView';
 import { SideDrawer } from './components/SideDrawer';
 import { TrackRow } from './components/TrackRow';
+import { JamView } from './components/JamView';
+import { useJamRoom } from './useJamRoom';
 import type {
   AlbumSummary,
   ArtistDetail,
@@ -46,6 +49,7 @@ type Route =
   | { view: 'album'; id: string }
   | { view: 'playlist'; id: string; seedVideoId?: string }
   | { view: 'artist'; id: string }
+  | { view: 'jam' }
   | { view: 'research' };
 
 function isYoutubeLinkOrId(input: string): boolean {
@@ -74,6 +78,7 @@ export default function App() {
   // Navigation
   const [route, setRoute] = useState<Route>({ view: 'home' });
   const [historyStack, setHistoryStack] = useState<Route[]>([]);
+  const jam = useJamRoom(route.view === 'jam');
 
   const navigate = useCallback((next: Route) => {
     setRoute((curr) => {
@@ -135,6 +140,13 @@ export default function App() {
 
   // Playback & Queue state
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeJamIdRef = useRef<string | null>(null);
+  const queueBeforeJamRef = useRef<Track[]>([]);
+  const pendingRemotePlaybackRef = useRef<{
+    videoId: string;
+    positionSeconds: number;
+    isPlaying: boolean;
+  } | null>(null);
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -159,6 +171,15 @@ export default function App() {
   const [newPlaylistName, setNewPlaylistName] = useState('');
 
   const currentTrack = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
+
+  const publishJamPlayback = useCallback(
+    (trackId: string, positionSeconds: number, isPlaying: boolean) => {
+      void jam.setPlayback({ trackId, positionSeconds, isPlaying }).catch((err: unknown) => {
+        jam.setError(err instanceof Error ? `Could not sync playback: ${err.message}` : 'Could not sync playback.');
+      });
+    },
+    [jam.setError, jam.setPlayback]
+  );
 
   // Initial Home feed load
   useEffect(() => {
@@ -288,10 +309,14 @@ export default function App() {
 
   // Core play function
   const playTrackFromQueueIndex = useCallback(
-    (idx: number, targetQueue?: Track[]) => {
+    (idx: number, targetQueue?: Track[], syncPlayback = true, shouldPlay = true) => {
       const q = targetQueue ?? queue;
       const track = q[idx];
       if (!track || !audioRef.current) return;
+      if (syncPlayback && jam.room && !jam.isHost) {
+        setErrorBanner('Only the Jam host can control playback.');
+        return;
+      }
 
       setCurrentIndex(idx);
       setIsLoadingStream(true);
@@ -305,24 +330,52 @@ export default function App() {
       const audio = audioRef.current;
       audio.src = api.getStreamUrl(track.videoId);
       audio.load();
+      if (!shouldPlay) {
+        setIsPlaying(false);
+        setIsLoadingStream(false);
+        return;
+      }
       audio
         .play()
         .then(() => {
           setIsPlaying(true);
           setIsLoadingStream(false);
+          if (syncPlayback) publishJamPlayback(track.videoId, 0, true);
         })
         .catch((err) => {
           console.error('Audio play error:', err);
           setIsPlaying(false);
           setIsLoadingStream(false);
+          setErrorBanner(`Could not start playback: ${err.message || 'The browser blocked audio playback.'}`);
         });
     },
-    [queue]
+    [jam.isHost, jam.room, publishJamPlayback, queue]
   );
 
   // Play single track + optionally populate Up Next Radio
   const handlePlayTrack = useCallback(
     async (track: Track, listContext?: Track[]) => {
+      if (jam.room) {
+        const tracksToShare = jam.isHost && listContext?.length ? listContext : [track];
+        const alreadyShared = new Set(jam.room.queue.map((item) => item.videoId));
+        try {
+          for (const queuedTrack of tracksToShare) {
+            if (!alreadyShared.has(queuedTrack.videoId)) await jam.addTrack(queuedTrack);
+          }
+        } catch (err) {
+          setErrorBanner(err instanceof Error ? `Could not add track to the Jam: ${err.message}` : 'Could not add track to the Jam.');
+          return;
+        }
+        if (!jam.isHost) return;
+        const sharedQueue = [
+          ...jam.room.queue,
+          ...tracksToShare.filter((item) => !alreadyShared.has(item.videoId)),
+        ];
+        const startIndex = sharedQueue.findIndex((item) => item.videoId === track.videoId);
+        setQueue(sharedQueue);
+        playTrackFromQueueIndex(startIndex, sharedQueue);
+        return;
+      }
       if (listContext && listContext.length > 0) {
         const idx = listContext.findIndex((t) => t.videoId === track.videoId);
         const startIdx = idx >= 0 ? idx : 0;
@@ -340,14 +393,22 @@ export default function App() {
           const upNext = await api.getUpNext(track.videoId);
           if (upNext.tracks.length > 0) {
             const deduped = upNext.tracks.filter((t) => t.videoId !== track.videoId);
+            if (jam.room) {
+              const sharedIds = new Set(jam.room.queue.map((item) => item.videoId));
+              for (const nextTrack of deduped) {
+                if (!sharedIds.has(nextTrack.videoId)) await jam.addTrack(nextTrack);
+              }
+            }
             setQueue([track, ...deduped]);
           }
-        } catch {
-          // Up Next is best-effort
+        } catch (err) {
+          if (jam.room) {
+            setErrorBanner(err instanceof Error ? `Could not extend the Jam queue: ${err.message}` : 'Could not extend the Jam queue.');
+          }
         }
       }
     },
-    [autoplayRadio, playTrackFromQueueIndex]
+    [autoplayRadio, playTrackFromQueueIndex, jam.room, jam.isHost, jam.addTrack]
   );
 
   const executeSearch = useCallback(
@@ -407,17 +468,28 @@ export default function App() {
   );
 
   const handleAddToQueue = useCallback((track: Track) => {
+    if (queue.some((t) => t.videoId === track.videoId)) return;
     setQueue((prev) => {
       if (prev.some((t) => t.videoId === track.videoId)) return prev;
       return [...prev, track];
     });
-  }, []);
+    if (jam.room && !jam.room.queue.some((item) => item.videoId === track.videoId)) {
+      void jam.addTrack(track).catch((err: unknown) => {
+        jam.setError(err instanceof Error ? `Could not add track to the Jam: ${err.message}` : 'Could not add track to the Jam.');
+      });
+    }
+  }, [jam.addTrack, jam.room, jam.setError, queue]);
 
   const handleNext = useCallback(async () => {
     if (queue.length === 0) return;
+    if (jam.room && !jam.isHost) {
+      setErrorBanner('Only the Jam host can control playback.');
+      return;
+    }
 
     if (repeat === 'one' && audioRef.current) {
       audioRef.current.currentTime = 0;
+      publishJamPlayback(currentTrack?.videoId || '', 0, true);
       audioRef.current.play().catch(() => {});
       return;
     }
@@ -446,42 +518,146 @@ export default function App() {
         const existingIds = new Set(queue.map((t) => t.videoId));
         const fresh = upNext.tracks.filter((t) => !existingIds.has(t.videoId));
         if (fresh.length > 0) {
+          if (jam.room) {
+            const sharedIds = new Set(jam.room.queue.map((item) => item.videoId));
+            for (const nextTrack of fresh) {
+              if (!sharedIds.has(nextTrack.videoId)) await jam.addTrack(nextTrack);
+            }
+          }
           const nextQueue = [...queue, ...fresh];
           setQueue(nextQueue);
           playTrackFromQueueIndex(currentIndex + 1, nextQueue);
           return;
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        if (jam.room) {
+          setErrorBanner(err instanceof Error ? `Could not extend the Jam queue: ${err.message}` : 'Could not extend the Jam queue.');
+        }
       }
     }
 
     setIsPlaying(false);
-  }, [queue, currentIndex, repeat, shuffle, autoplayRadio, currentTrack, playTrackFromQueueIndex]);
+    if (currentTrack) publishJamPlayback(currentTrack.videoId, audioRef.current?.currentTime || 0, false);
+  }, [queue, currentIndex, repeat, shuffle, autoplayRadio, currentTrack, playTrackFromQueueIndex, jam.room, jam.isHost, jam.addTrack, publishJamPlayback]);
 
   const handlePrev = useCallback(() => {
     if (!audioRef.current || queue.length === 0) return;
+    if (jam.room && !jam.isHost) {
+      setErrorBanner('Only the Jam host can control playback.');
+      return;
+    }
     if (audioRef.current.currentTime > 3) {
       audioRef.current.currentTime = 0;
+      if (currentTrack) publishJamPlayback(currentTrack.videoId, 0, !audioRef.current.paused);
       return;
     }
     const prevIdx = currentIndex > 0 ? currentIndex - 1 : queue.length - 1;
     playTrackFromQueueIndex(prevIdx);
-  }, [queue.length, currentIndex, playTrackFromQueueIndex]);
+  }, [queue.length, currentIndex, playTrackFromQueueIndex, jam.room, jam.isHost, currentTrack, publishJamPlayback]);
 
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
+    if (jam.room && !jam.isHost) {
+      setErrorBanner('Only the Jam host can control playback.');
+      return;
+    }
     if (audio.paused) {
       audio
         .play()
-        .then(() => setIsPlaying(true))
-        .catch(() => {});
+        .then(() => {
+          setIsPlaying(true);
+          publishJamPlayback(currentTrack.videoId, audio.currentTime, true);
+        })
+        .catch((err: unknown) => {
+          setErrorBanner(err instanceof Error ? `Could not start playback: ${err.message}` : 'Could not start playback.');
+        });
     } else {
       audio.pause();
       setIsPlaying(false);
+      publishJamPlayback(currentTrack.videoId, audio.currentTime, false);
     }
-  }, [currentTrack]);
+  }, [currentTrack, jam.room, jam.isHost, publishJamPlayback]);
+
+  const seekTo = useCallback((seconds: number) => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack) return;
+    if (jam.room && !jam.isHost) {
+      setErrorBanner('Only the Jam host can seek during a Jam.');
+      return;
+    }
+    audio.currentTime = seconds;
+    setCurrentTime(seconds);
+    publishJamPlayback(currentTrack.videoId, seconds, !audio.paused);
+  }, [currentTrack, jam.room, jam.isHost, publishJamPlayback]);
+
+  useEffect(() => {
+    if (!jam.room) {
+      if (activeJamIdRef.current) setQueue(queueBeforeJamRef.current);
+      activeJamIdRef.current = null;
+      return;
+    }
+    if (activeJamIdRef.current !== jam.room.id) {
+      activeJamIdRef.current = jam.room.id;
+      queueBeforeJamRef.current = queue;
+    }
+    setQueue(jam.room.queue);
+  }, [jam.room?.id, jam.room?.queue]);
+
+  useEffect(() => {
+    const room = jam.room;
+    const playback = room?.playback;
+    if (!room || !playback?.trackId || playback.updatedBy === jam.user?.uid) return;
+    const trackIndex = room.queue.findIndex((track) => track.videoId === playback.trackId);
+    if (trackIndex < 0) return;
+
+    const elapsed = playback.isPlaying
+      ? Math.max(0, (Date.now() - playback.updatedAt) / 1000)
+      : 0;
+    const positionSeconds = Math.max(0, playback.positionSeconds + elapsed);
+    const audio = audioRef.current;
+    if (currentTrack?.videoId !== playback.trackId || !audio) {
+      pendingRemotePlaybackRef.current = {
+        videoId: playback.trackId,
+        positionSeconds,
+        isPlaying: playback.isPlaying,
+      };
+      playTrackFromQueueIndex(trackIndex, room.queue, false, playback.isPlaying);
+      return;
+    }
+
+    audio.currentTime = positionSeconds;
+    setCurrentTime(positionSeconds);
+    if (playback.isPlaying && audio.paused) {
+      audio.play().catch((err: unknown) => {
+        setErrorBanner(err instanceof Error ? `Could not join Jam playback: ${err.message}` : 'Could not join Jam playback.');
+      });
+    } else if (!playback.isPlaying && !audio.paused) {
+      audio.pause();
+    }
+  }, [
+    jam.room?.id,
+    jam.room?.queue,
+    jam.room?.playback.revision,
+    jam.room?.playback.updatedAt,
+    jam.room?.playback.trackId,
+    jam.room?.playback.positionSeconds,
+    jam.room?.playback.isPlaying,
+    jam.user?.uid,
+    currentTrack?.videoId,
+    playTrackFromQueueIndex,
+  ]);
+
+  useEffect(() => {
+    if (!jam.room || !jam.isHost || !isPlaying || !currentTrack) return;
+    const timer = window.setInterval(() => {
+      const audio = audioRef.current;
+      if (audio && !audio.paused) {
+        publishJamPlayback(currentTrack.videoId, audio.currentTime, true);
+      }
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [jam.room?.id, jam.isHost, isPlaying, currentTrack?.videoId, publishJamPlayback]);
 
   // Sync volume/mute to audio element
   useEffect(() => {
@@ -508,11 +684,9 @@ export default function App() {
       void handleNext();
     });
     navigator.mediaSession.setActionHandler('seekto', (details) => {
-      if (audioRef.current && details.seekTime !== undefined) {
-        audioRef.current.currentTime = details.seekTime;
-      }
+      if (details.seekTime !== undefined) seekTo(details.seekTime);
     });
-  }, [currentTrack, togglePlay, handlePrev, handleNext]);
+  }, [currentTrack, togglePlay, handlePrev, handleNext, seekTo]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -670,6 +844,13 @@ export default function App() {
           if (audioRef.current && Number.isFinite(audioRef.current.duration)) {
             setDuration(audioRef.current.duration);
           }
+          const pending = pendingRemotePlaybackRef.current;
+          if (audioRef.current && pending && pending.videoId === currentTrack?.videoId) {
+            audioRef.current.currentTime = pending.positionSeconds;
+            setCurrentTime(pending.positionSeconds);
+            if (!pending.isPlaying) audioRef.current.pause();
+            pendingRemotePlaybackRef.current = null;
+          }
           setIsLoadingStream(false);
         }}
         onWaiting={() => setIsLoadingStream(true)}
@@ -713,6 +894,12 @@ export default function App() {
             onClick={() => navigate({ view: 'explore' })}
           >
             <Compass size={18} /> Explore
+          </button>
+          <button
+            className={`nav-btn ${route.view === 'jam' ? 'active' : ''}`}
+            onClick={() => navigate({ view: 'jam' })}
+          >
+            <Radio size={18} /> Listen together
           </button>
           <button
             className={`nav-btn ${route.view === 'research' ? 'active' : ''}`}
@@ -883,6 +1070,49 @@ export default function App() {
 
         <div className="content-body">
           <div className="scroll-view">
+            {route.view === 'jam' && (
+              <JamView
+                room={jam.room}
+                userId={jam.user?.uid}
+                userName={jam.user?.displayName}
+                busy={jam.busy}
+                signingIn={jam.signingIn}
+                error={jam.error}
+                configured={jam.configured}
+                localQueue={queueBeforeJamRef.current}
+                onCreateRoom={async (name) => {
+                  try {
+                    return await jam.createRoom(name);
+                  } catch (err) {
+                    jam.setError(err instanceof Error ? err.message : 'Could not create the Jam room.');
+                    return '';
+                  }
+                }}
+                onJoinRoom={async (roomId, name) => {
+                  try {
+                    return await jam.joinRoom(roomId, name);
+                  } catch (err) {
+                    jam.setError(err instanceof Error ? err.message : 'Could not join the Jam room.');
+                    return '';
+                  }
+                }}
+                onLeaveRoom={async () => {
+                  try {
+                    await jam.leaveRoom();
+                  } catch (err) {
+                    jam.setError(err instanceof Error ? err.message : 'Could not leave the Jam room.');
+                  }
+                }}
+                onSignIn={jam.signInWithGoogle}
+                onSignOut={jam.signOut}
+                onAddTrack={handleAddToQueue}
+                onPlayTrack={(track, roomQueue) => {
+                  const index = roomQueue.findIndex((item) => item.videoId === track.videoId);
+                  if (index >= 0) playTrackFromQueueIndex(index, roomQueue);
+                }}
+                onClearError={() => jam.setError(null)}
+              />
+            )}
             {/* HOME VIEW */}
             {route.view === 'home' && (
               <div>
@@ -1391,6 +1621,12 @@ export default function App() {
               onToggleAutoplay={() => setAutoplayRadio((a) => !a)}
               onSelectQueueIndex={(idx) => playTrackFromQueueIndex(idx)}
               onRemoveQueueIndex={(idx) => {
+                const removedTrack = queue[idx];
+                if (jam.room && removedTrack && jam.room.queue.some((track) => track.videoId === removedTrack.videoId)) {
+                  void jam.removeTrack(removedTrack).catch((err: unknown) => {
+                    jam.setError(err instanceof Error ? `Could not remove track from the Jam: ${err.message}` : 'Could not remove track from the Jam.');
+                  });
+                }
                 setQueue((prev) => prev.filter((_, i) => i !== idx));
                 if (idx < currentIndex) setCurrentIndex((c) => c - 1);
               }}
@@ -1399,12 +1635,7 @@ export default function App() {
               currentTime={currentTime}
               duration={duration || currentTrack?.durationSeconds || 0}
               isPlaying={isPlaying}
-              onSeek={(sec) => {
-                if (audioRef.current) {
-                  audioRef.current.currentTime = sec;
-                  setCurrentTime(sec);
-                }
-              }}
+              onSeek={seekTo}
               streamMeta={streamMeta}
               streamMetaLoading={streamMetaLoading}
             />
@@ -1428,12 +1659,7 @@ export default function App() {
         onTogglePlay={togglePlay}
         onPrev={handlePrev}
         onNext={() => void handleNext()}
-        onSeek={(sec) => {
-          if (audioRef.current) {
-            audioRef.current.currentTime = sec;
-            setCurrentTime(sec);
-          }
-        }}
+        onSeek={seekTo}
         onVolumeChange={(v) => {
           setVolume(v);
           if (v > 0 && muted) setMuted(false);
