@@ -257,13 +257,20 @@ export async function resolveAudioStream(
 
   for (const client of clientCandidates) {
     try {
-      const info = await yt.getBasicInfo(videoId, {
+      let info = await yt.getBasicInfo(videoId, {
         client,
         ...(contentPoToken ? { po_token: contentPoToken } : {}),
       });
 
-      const streamingData = info.streaming_data;
-      if (!streamingData) continue;
+      let streamingData = info.streaming_data;
+      if (!streamingData && contentPoToken) {
+        info = await yt.getBasicInfo(videoId, { client });
+        streamingData = info.streaming_data;
+      }
+      if (!streamingData) {
+        lastError = new Error(`Client ${client} returned no streaming data`);
+        continue;
+      }
 
       // Strictly pick audio-only adaptive format (never combined video+audio)
       let format: ReturnType<typeof info.chooseFormat> | undefined;
@@ -280,7 +287,10 @@ export async function resolveAudioStream(
         format = audioOnly[0];
       }
 
-      if (!format) continue;
+      if (!format) {
+        lastError = new Error(`Client ${client} returned no audio-only formats`);
+        continue;
+      }
 
       let decipheredUrl = await format.decipher(yt.session.player);
       if (!decipheredUrl) continue;
