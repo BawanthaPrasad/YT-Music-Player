@@ -67,10 +67,9 @@ The repository includes a Render Blueprint (`render.yaml`) that deploys the fron
 The checked-in `.node-version` pins the deployment runtime to Node.js 24.12.0, required by the patched Firebase dependency tree.
 
 1. Push the repository to GitHub and create a new Blueprint on [Render](https://render.com/) from that repository.
-2. When prompted, set `EASYMUSIC_ACCESS_PASSWORD` to a unique, long password (at least 32 random characters). Store it in Render only; do not commit it or use it as a `VITE_*` variable. The server requires it in production and protects the frontend, API, and audio stream with HTTP Basic Authentication. The Render health check endpoint is intentionally unauthenticated.
-3. Provide the Firebase values listed in `.env.example` if you want Jam Rooms. These public client settings are embedded into the frontend at build time; they are not server secrets.
-4. In Firebase Authentication → Settings → Authorized domains, add the Render hostname (for example, `easymusic.onrender.com`).
-5. Deploy the Blueprint and open the service URL. Your browser will ask for the Basic Auth credentials; enter username `easymusic` and the password you set. On Android, open it in Chrome and choose **Install app** or **Add to Home screen**. On iPhone, open it in Safari, tap **Share**, then **Add to Home Screen**.
+2. Provide the Firebase values listed in `.env.example` if you want Jam Rooms. These public client settings are embedded into the frontend at build time; they are not server secrets.
+3. In Firebase Authentication → Settings → Authorized domains, add the Render hostname (for example, `easymusic.onrender.com`).
+4. Deploy the Blueprint and open the service URL. No password prompt is required. The app, API, and audio-stream endpoint are public, so anyone with the URL can use the service and its Render resources. On Android, open it in Chrome and choose **Install app** or **Add to Home screen**. On iPhone, open it in Safari, tap **Share**, then **Add to Home Screen**.
 
 The API is same-origin only; cross-origin requests are not enabled. The free Render web service may spin down after inactivity, so the first visit or API request after a quiet period can take a while to respond. Free-tier availability and usage limits are controlled by Render and may change. The service also uses ephemeral storage, so its local cache is not guaranteed to persist across restarts or redeploys.
 
