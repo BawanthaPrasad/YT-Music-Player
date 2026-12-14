@@ -74,6 +74,8 @@ The checked-in `.node-version` pins the deployment runtime to Node.js 24.12.0, r
 
 The API is same-origin only; cross-origin requests are not enabled. The free Render web service may spin down after inactivity, so the first visit or API request after a quiet period can take a while to respond. Free-tier availability and usage limits are controlled by Render and may change. The service also uses ephemeral storage, so its local cache is not guaranteed to persist across restarts or redeploys.
 
+The Firebase Hosting root URL (`https://yt-player-71a95.firebaseapp.com`) redirects to the Render service so the frontend and API stay on the same origin. Firebase Hosting's `firebase.json` redirect must be deployed with `firebase deploy --only hosting`; Google sign-in still uses the Firebase `authDomain`.
+
 ## Keyboard Shortcuts
 
 - `Space` — Play / Pause
