@@ -1,6 +1,7 @@
 import express from 'express';
 import { Readable } from 'node:stream';
 import path from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { Server } from 'node:http';
 import { YTNodes } from 'youtubei.js';
@@ -22,6 +23,40 @@ import {
 
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
+const accessPassword = process.env.EASYMUSIC_ACCESS_PASSWORD;
+
+if (process.env.NODE_ENV === 'production' && !accessPassword) {
+  throw new Error('EASYMUSIC_ACCESS_PASSWORD must be set in production.');
+}
+
+app.use((req, res, next) => {
+  if (req.path === '/api/health' || !accessPassword) {
+    next();
+    return;
+  }
+
+  const authorization = req.get('authorization');
+  if (authorization?.startsWith('Basic ')) {
+    const credentials = Buffer.from(authorization.slice(6), 'base64').toString('utf8');
+    const separator = credentials.indexOf(':');
+    const password = separator >= 0 ? credentials.slice(separator + 1) : '';
+    const provided = Buffer.from(password);
+    const expected = Buffer.from(accessPassword);
+
+    if (
+      separator > 0 &&
+      credentials.slice(0, separator) === 'easymusic' &&
+      provided.length === expected.length &&
+      timingSafeEqual(provided, expected)
+    ) {
+      next();
+      return;
+    }
+  }
+
+  res.setHeader('WWW-Authenticate', 'Basic realm="EasyMusic", charset="UTF-8"');
+  res.status(401).type('text').send('Authentication required.');
+});
 
 app.use(express.json());
 
