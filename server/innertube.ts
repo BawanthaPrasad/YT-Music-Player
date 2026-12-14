@@ -246,9 +246,14 @@ export async function resolveAudioStream(
   // Keep other clients as fallbacks in case a track is restricted on one client.
   const clientCandidates: Types.InnerTubeClient[] = [
     'YTMUSIC',
+    'YTMUSIC_ANDROID',
     'WEB',
+    'MWEB',
     'IOS',
     'TV',
+    'TV_SIMPLY',
+    'TV_EMBEDDED',
+    'WEB_EMBEDDED',
     'ANDROID_VR',
     'ANDROID',
   ];
