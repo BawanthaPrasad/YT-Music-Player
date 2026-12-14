@@ -268,7 +268,11 @@ export async function resolveAudioStream(
         streamingData = info.streaming_data;
       }
       if (!streamingData) {
-        lastError = new Error(`Client ${client} returned no streaming data`);
+        const status = info.playability_status;
+        const details = [status?.status, status?.reason].filter(Boolean).join(': ');
+        lastError = new Error(
+          `Client ${client} returned no streaming data${details ? ` (${details})` : ''}`
+        );
         continue;
       }
 
