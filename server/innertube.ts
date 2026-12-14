@@ -253,7 +253,7 @@ export async function resolveAudioStream(
     'ANDROID',
   ];
 
-  let lastError: unknown = null;
+  let lastError: unknown = new Error('No client returned a usable audio-only stream');
 
   for (const client of clientCandidates) {
     try {
@@ -287,13 +287,27 @@ export async function resolveAudioStream(
         format = audioOnly[0];
       }
 
+      if (!format || !(format.url || format.signature_cipher || format.cipher)) {
+        const audioOnly = streamingData.adaptive_formats.filter(
+          (f) =>
+            f.has_audio &&
+            !f.has_video &&
+            (f.url || f.signature_cipher || f.cipher)
+        );
+        audioOnly.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+        format = audioOnly[0];
+      }
+
       if (!format) {
-        lastError = new Error(`Client ${client} returned no audio-only formats`);
+        lastError = new Error(`Client ${client} returned no decipherable audio-only formats`);
         continue;
       }
 
       let decipheredUrl = await format.decipher(yt.session.player);
-      if (!decipheredUrl) continue;
+      if (!decipheredUrl) {
+        lastError = new Error(`Client ${client} returned an empty deciphered audio URL`);
+        continue;
+      }
 
       if (contentPoToken) {
         const u = new URL(decipheredUrl);
