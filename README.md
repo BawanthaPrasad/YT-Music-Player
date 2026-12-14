@@ -61,6 +61,17 @@ npm run build
 npm start
 ```
 
+## Deploy on Render
+
+The repository includes a Render Blueprint (`render.yaml`) that deploys the frontend and Express API together as one Node web service. This keeps the app's `/api` requests and audio stream proxy on the same HTTPS origin.
+
+1. Push the repository to GitHub and create a new Blueprint on [Render](https://render.com/) from that repository.
+2. When prompted, provide the Firebase values listed in `.env.example`. They are used at build time for the frontend; do not enter private server credentials as `VITE_*` variables.
+3. In Firebase Authentication → Settings → Authorized domains, add the Render hostname (for example, `easymusic.onrender.com`).
+4. Deploy the Blueprint and open the service URL. On Android, open it in Chrome and choose **Install app** or **Add to Home screen**. On iPhone, open it in Safari, tap **Share**, then **Add to Home Screen**.
+
+The free Render web service may spin down after inactivity, so the first visit or API request after a quiet period can take a while to respond. Free-tier availability and usage limits are controlled by Render and may change. The service also uses ephemeral storage, so its local cache is not guaranteed to persist across restarts or redeploys.
+
 ## Keyboard Shortcuts
 
 - `Space` — Play / Pause
