@@ -160,7 +160,9 @@ export default function App() {
   const [autoplayRadio, setAutoplayRadio] = useState(true);
 
   // Side drawer state
-  const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>('queue');
+  const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(() =>
+    window.matchMedia('(max-width: 720px)').matches ? null : 'queue'
+  );
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [streamMeta, setStreamMeta] = useState<StreamMeta | null>(null);
@@ -975,6 +977,44 @@ export default function App() {
         </div>
       </aside>
 
+      <nav className="mobile-nav" aria-label="Main navigation">
+        <button
+          className={`mobile-nav-btn ${route.view === 'home' ? 'active' : ''}`}
+          onClick={() => navigate({ view: 'home' })}
+        >
+          <Home size={18} />
+          <span>Home</span>
+        </button>
+        <button
+          className={`mobile-nav-btn ${route.view === 'explore' ? 'active' : ''}`}
+          onClick={() => navigate({ view: 'explore' })}
+        >
+          <Compass size={18} />
+          <span>Explore</span>
+        </button>
+        <button
+          className={`mobile-nav-btn ${route.view === 'liked' ? 'active' : ''}`}
+          onClick={() => navigate({ view: 'liked' })}
+        >
+          <Heart size={18} />
+          <span>Liked</span>
+        </button>
+        <button
+          className={`mobile-nav-btn ${activeDrawer === 'queue' ? 'active' : ''}`}
+          onClick={() => setActiveDrawer((tab) => (tab === 'queue' ? null : 'queue'))}
+        >
+          <ListMusic size={18} />
+          <span>Queue</span>
+        </button>
+        <button
+          className={`mobile-nav-btn ${route.view === 'jam' ? 'active' : ''}`}
+          onClick={() => navigate({ view: 'jam' })}
+        >
+          <Radio size={18} />
+          <span>Jam</span>
+        </button>
+      </nav>
+
       {/* Main Content */}
       <main className="main-area">
         <header className="topbar">
@@ -996,7 +1036,7 @@ export default function App() {
                 <Search size={17} style={{ color: 'var(--text-muted)' }} />
                 <input
                   className="search-input"
-                  placeholder="Search songs, artists, or paste a YouTube / YT Music link..."
+                  placeholder="Search music or paste a YouTube link..."
                   value={searchInput}
                   onFocus={() => setShowSuggestions(true)}
                   onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
