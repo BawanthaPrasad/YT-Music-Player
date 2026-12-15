@@ -29,6 +29,8 @@ npm run dev
 
 ## Jam Rooms (Firebase)
 
+Firebase is optional. You can use EasyMusic's music features without configuring Firebase; only **Listen Together** (Jam Rooms) needs it.
+
 Jam rooms use Firebase Google Authentication and Realtime Database for live room membership, the shared queue, and host-controlled playback. Music is still played by each listener's browser; Firebase does not relay audio.
 
 1. Create a Firebase project, register a Web app, enable **Authentication → Google**, and create a **Realtime Database**.
@@ -41,16 +43,18 @@ Firebase Web app configuration is public client configuration; database access m
 
 ## Windows Desktop Installer
 
-The desktop installer starts the Express music service on loopback and opens the player in the user's normal browser. Using the normal browser keeps Google sign-in compatible with Firebase's OAuth flow. Each friend runs their own copy; Firebase synchronizes Jam rooms, not audio.
+The desktop installer starts the Express music service on `localhost:3001` and opens the player in its own resizable Windows app window. It does not open a separate browser window. Close any separately running `npm start` service before launching the desktop app. Each friend runs their own copy; Firebase synchronizes Jam rooms, not audio.
+
+In the Windows app, use the picture-in-picture button in the player controls to open a separate always-on-top mini-player. Playback, track changes, seeking, lyrics when available, and the album-color aurora stay synchronized with the main window. The mini-player's Lyrics toggle smoothly switches to the lyrics and follows the current line. The three softly drifting color clouds react independently to bass, mids, and highs without blurring the artwork.
 
 To build the Windows installer on Windows:
 
-1. Configure `.env.local` with the Firebase Web app values as described above. Vite embeds these public client settings into the built frontend; do not put server secrets in `VITE_*` variables.
+1. To enable **Listen Together**, configure `.env.local` with the Firebase Web app values as described above. To use the player without Firebase, skip this step. Vite embeds these public client settings into the built frontend; do not put server secrets in `VITE_*` variables.
 2. Run `npm install`.
 3. Run `npm run dist:win`.
-4. Share `release/EasyMusic-Setup-1.0.0.exe` with friends. They install it, launch EasyMusic, click **Open EasyMusic**, and sign in with Google. The `localhost` domain must be authorized in Firebase Authentication.
+4. Share `release/EasyMusic-Setup-1.0.0.exe` with friends. They install it, launch EasyMusic, and use the player directly in the app window. The `localhost` domain must be authorized in Firebase Authentication.
 
-The installer contains the public Firebase client configuration needed to connect every copy to the same Firebase project. `.env.local` itself is not packaged or committed. The installer is unsigned, so Windows may show a SmartScreen warning. Friends do not need Node.js or this repository installed.
+If Firebase is configured before building, the installer contains its public client configuration for **Listen Together**. Without Firebase configuration, the other music features remain available and Jam Rooms are disabled. `.env.local` itself is not packaged or committed. The installer is unsigned, so Windows may show a SmartScreen warning. Friends do not need Node.js or this repository installed.
 
 The desktop backend stores the `youtubei.js` persistent cache under the current Windows user's EasyMusic application data directory, not inside the read-only packaged application archive.
 
@@ -64,13 +68,17 @@ npm start
 ## Deploy on Render
 
 The repository includes a Render Blueprint (`render.yaml`) that deploys the frontend and Express API together as one Node web service. This keeps the app's `/api` requests and audio stream proxy on the same HTTPS origin.
+The checked-in `.node-version` pins the deployment runtime to Node.js 24.12.0, required by the patched Firebase dependency tree.
 
 1. Push the repository to GitHub and create a new Blueprint on [Render](https://render.com/) from that repository.
-2. When prompted, provide the Firebase values listed in `.env.example`. They are used at build time for the frontend; do not enter private server credentials as `VITE_*` variables.
-3. In Firebase Authentication → Settings → Authorized domains, add the Render hostname (for example, `easymusic.onrender.com`).
-4. Deploy the Blueprint and open the service URL. On Android, open it in Chrome and choose **Install app** or **Add to Home screen**. On iPhone, open it in Safari, tap **Share**, then **Add to Home Screen**.
+2. When prompted, set `EASYMUSIC_ACCESS_PASSWORD` to a unique, long password (at least 32 random characters). Store it in Render only; do not commit it or use it as a `VITE_*` variable. The server requires it in production and protects the frontend, API, and audio stream with HTTP Basic Authentication. The Render health check endpoint is intentionally unauthenticated.
+3. Provide the Firebase values listed in `.env.example` if you want Jam Rooms. These public client settings are embedded into the frontend at build time; they are not server secrets.
+4. In Firebase Authentication → Settings → Authorized domains, add the Render hostname (for example, `easymusic.onrender.com`).
+5. Deploy the Blueprint and open the service URL. Your browser will ask for the Basic Auth credentials; enter username `easymusic` and the password you set. On Android, open it in Chrome and choose **Install app** or **Add to Home screen**. On iPhone, open it in Safari, tap **Share**, then **Add to Home Screen**.
 
-The free Render web service may spin down after inactivity, so the first visit or API request after a quiet period can take a while to respond. Free-tier availability and usage limits are controlled by Render and may change. The service also uses ephemeral storage, so its local cache is not guaranteed to persist across restarts or redeploys.
+The API is same-origin only; cross-origin requests are not enabled. The free Render web service may spin down after inactivity, so the first visit or API request after a quiet period can take a while to respond. Free-tier availability and usage limits are controlled by Render and may change. The service also uses ephemeral storage, so its local cache is not guaranteed to persist across restarts or redeploys.
+
+The Firebase Hosting root URL (`https://yt-player-71a95.firebaseapp.com`) redirects to the Render service so the frontend and API stay on the same origin. Firebase Hosting's `firebase.json` redirect must be deployed with `firebase deploy --only hosting`; Google sign-in still uses the Firebase `authDomain`.
 
 ## Keyboard Shortcuts
 

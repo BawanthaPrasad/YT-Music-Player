@@ -52,6 +52,112 @@ type Route =
   | { view: 'jam' }
   | { view: 'research' };
 
+type AuroraPalette = [string, string, string];
+
+const DEFAULT_AURORA_PALETTE: AuroraPalette = ['#4ecdc4', '#9b87f5', '#ff917a'];
+
+function extractAuroraPalette(image: HTMLImageElement): AuroraPalette {
+  const canvas = document.createElement('canvas');
+  canvas.width = 24;
+  canvas.height = 24;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context || image.naturalWidth === 0 || image.naturalHeight === 0) {
+    throw new Error('Album artwork is unavailable for color sampling.');
+  }
+
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  const buckets = new Map<string, { red: number; green: number; blue: number; count: number }>();
+  const allBuckets = new Map<string, { red: number; green: number; blue: number; count: number }>();
+  const addPixelToBucket = (
+    target: typeof buckets,
+    key: string,
+    red: number,
+    green: number,
+    blue: number
+  ) => {
+    const bucket = target.get(key) ?? { red: 0, green: 0, blue: 0, count: 0 };
+    bucket.red += red;
+    bucket.green += green;
+    bucket.blue += blue;
+    bucket.count += 1;
+    target.set(key, bucket);
+  };
+
+  for (let index = 0; index < pixels.length; index += 4) {
+    if (pixels[index + 3] < 128) continue;
+    const red = pixels[index];
+    const green = pixels[index + 1];
+    const blue = pixels[index + 2];
+    const maximum = Math.max(red, green, blue);
+    const minimum = Math.min(red, green, blue);
+    const key = `${red >> 5},${green >> 5},${blue >> 5}`;
+    addPixelToBucket(allBuckets, key, red, green, blue);
+    if (maximum >= 32 && maximum <= 248 && (maximum - minimum) / maximum >= 0.16) {
+      addPixelToBucket(buckets, key, red, green, blue);
+    }
+  }
+
+  const candidates = [...buckets.values()]
+    .sort((left, right) => right.count - left.count)
+    .map((bucket) => ({
+      red: Math.round(bucket.red / bucket.count),
+      green: Math.round(bucket.green / bucket.count),
+      blue: Math.round(bucket.blue / bucket.count),
+    }));
+  const allCandidates = [...allBuckets.values()]
+    .sort((left, right) => right.count - left.count)
+    .map((bucket) => ({
+      red: Math.round(bucket.red / bucket.count),
+      green: Math.round(bucket.green / bucket.count),
+      blue: Math.round(bucket.blue / bucket.count),
+    }));
+  const selected: typeof candidates = [];
+  for (const candidate of candidates) {
+    if (selected.every((color) =>
+      Math.hypot(color.red - candidate.red, color.green - candidate.green, color.blue - candidate.blue) > 48
+    )) {
+      selected.push(candidate);
+      if (selected.length === 3) break;
+    }
+  }
+  for (const candidate of candidates) {
+    if (selected.length === 3) break;
+    if (!selected.includes(candidate)) selected.push(candidate);
+  }
+  for (const candidate of allCandidates) {
+    if (selected.length === 3) break;
+    if (selected.every((color) =>
+      Math.hypot(color.red - candidate.red, color.green - candidate.green, color.blue - candidate.blue) > 24
+    )) {
+      selected.push(candidate);
+    }
+  }
+  const primary = selected[0] ?? allCandidates[0];
+  if (primary) {
+    for (const amount of [0.2, 0.4]) {
+      if (selected.length === 3) break;
+      selected.push({
+        red: Math.round(primary.red + (255 - primary.red) * amount),
+        green: Math.round(primary.green + (255 - primary.green) * amount),
+        blue: Math.round(primary.blue + (255 - primary.blue) * amount),
+      });
+    }
+  }
+  while (selected.length < 3) {
+    const fallback = DEFAULT_AURORA_PALETTE[selected.length] ?? DEFAULT_AURORA_PALETTE[0];
+    selected.push({
+      red: parseInt(fallback.slice(1, 3), 16),
+      green: parseInt(fallback.slice(3, 5), 16),
+      blue: parseInt(fallback.slice(5, 7), 16),
+    });
+  }
+
+  return selected.slice(0, 3).map(({ red, green, blue }) =>
+    `#${[red, green, blue].map((channel) => channel.toString(16).padStart(2, '0')).join('')}`
+  ) as AuroraPalette;
+}
+
 function isYoutubeLinkOrId(input: string): boolean {
   const q = input.trim();
   return (
@@ -140,6 +246,9 @@ export default function App() {
 
   // Playback & Queue state
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const analysisFrameRef = useRef<number | null>(null);
   const activeJamIdRef = useRef<string | null>(null);
   const queueBeforeJamRef = useRef<Track[]>([]);
   const pendingRemotePlaybackRef = useRef<{
@@ -160,7 +269,9 @@ export default function App() {
   const [autoplayRadio, setAutoplayRadio] = useState(true);
 
   // Side drawer state
-  const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>('queue');
+  const [activeDrawer, setActiveDrawer] = useState<DrawerTab | null>(() =>
+    window.matchMedia('(max-width: 720px)').matches ? null : 'queue'
+  );
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [streamMeta, setStreamMeta] = useState<StreamMeta | null>(null);
@@ -171,6 +282,135 @@ export default function App() {
   const [newPlaylistName, setNewPlaylistName] = useState('');
 
   const currentTrack = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
+  const [auroraPalette, setAuroraPalette] = useState<AuroraPalette>(DEFAULT_AURORA_PALETTE);
+
+  useEffect(() => {
+    if (!currentTrack?.thumbnail) {
+      setAuroraPalette(DEFAULT_AURORA_PALETTE);
+      return;
+    }
+
+    let active = true;
+    const image = new Image();
+    image.crossOrigin = 'anonymous';
+    image.onload = () => {
+      if (!active) return;
+      try {
+        setAuroraPalette(extractAuroraPalette(image));
+      } catch (error) {
+        console.warn('Could not sample album colors for the aurora effect; using the default palette.', error);
+        setAuroraPalette(DEFAULT_AURORA_PALETTE);
+      }
+    };
+    image.onerror = () => {
+      if (!active) return;
+      console.warn('Could not load album artwork colors for the aurora effect; using the default palette.');
+      setAuroraPalette(DEFAULT_AURORA_PALETTE);
+    };
+    image.src = currentTrack.thumbnail;
+    return () => {
+      active = false;
+      image.onload = null;
+      image.onerror = null;
+    };
+  }, [currentTrack?.thumbnail]);
+
+  useEffect(() => {
+    const styles = document.documentElement.style;
+    styles.setProperty('--aurora-bass-color', auroraPalette[0]);
+    styles.setProperty('--aurora-mid-color', auroraPalette[1]);
+    styles.setProperty('--aurora-high-color', auroraPalette[2]);
+  }, [auroraPalette]);
+
+  const ensureAudioAnalysis = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    let context = audioContextRef.current;
+    if (!context) {
+      let source: MediaElementAudioSourceNode | null = null;
+      try {
+        context = new AudioContext();
+        audioContextRef.current = context;
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.42;
+        source = context.createMediaElementSource(audio);
+        source.connect(analyser);
+        analyser.connect(context.destination);
+        analyserRef.current = analyser;
+
+        const frequencyData = new Uint8Array(analyser.frequencyBinCount);
+        const levels = { bass: 0, mid: 0, high: 0 };
+        let lastMiniPlayerUpdate = 0;
+        let lastSampleTimestamp = 0;
+        const sampleAudio = (timestamp: number) => {
+          analyser.getByteFrequencyData(frequencyData);
+          const readBand = (start: number, end: number) => {
+            let squaredTotal = 0;
+            let count = 0;
+            for (let index = start; index < end; index += 1) {
+              squaredTotal += frequencyData[index] ** 2;
+              count += 1;
+            }
+            return count ? Math.sqrt(squaredTotal / count) : 0;
+          };
+          const normalizeBand = (energy: number, floor: number, ceiling: number, gain: number) => {
+            const normalized = Math.min(1, Math.max(0, (energy - floor) / (ceiling - floor)));
+            return Math.min(1, Math.pow(normalized, 0.72) * gain);
+          };
+          const isActive = !audio.paused && context?.state === 'running';
+          const targets = {
+            bass: isActive ? normalizeBand(readBand(1, 12), 22, 140, 1) : 0,
+            mid: isActive ? normalizeBand(readBand(12, 85), 20, 125, 1.18) : 0,
+            high: isActive ? normalizeBand(readBand(85, 320), 14, 105, 1.35) : 0,
+          };
+          const deltaSeconds = lastSampleTimestamp
+            ? Math.min(0.1, Math.max(0, (timestamp - lastSampleTimestamp) / 1000))
+            : 1 / 60;
+          lastSampleTimestamp = timestamp;
+          for (const band of ['bass', 'mid', 'high'] as const) {
+            const timeConstant = targets[band] > levels[band] ? 0.09 : 0.3;
+            const smoothing = 1 - Math.exp(-deltaSeconds / timeConstant);
+            levels[band] += (targets[band] - levels[band]) * smoothing;
+            levels[band] = Math.round(levels[band] * 1000) / 1000;
+          }
+
+          const styles = document.documentElement.style;
+          styles.setProperty('--aurora-bass-opacity', String(0.2 + levels.bass * 0.26));
+          styles.setProperty('--aurora-bass-scale', String(1 + levels.bass * 0.26));
+          styles.setProperty('--aurora-mid-opacity', String(0.16 + levels.mid * 0.22));
+          styles.setProperty('--aurora-mid-scale', String(1 + levels.mid * 0.2));
+          styles.setProperty('--aurora-high-opacity', String(0.1 + levels.high * 0.18));
+          styles.setProperty('--aurora-high-scale', String(1 + levels.high * 0.16));
+          styles.setProperty('--music-play-halo', String(0.08 + levels.bass * 0.12));
+
+          if (timestamp - lastMiniPlayerUpdate >= 50) {
+            window.easyMusicDesktop?.publishPlayerEnergy(levels);
+            lastMiniPlayerUpdate = timestamp;
+          }
+          analysisFrameRef.current = window.requestAnimationFrame(sampleAudio);
+        };
+        analysisFrameRef.current = window.requestAnimationFrame(sampleAudio);
+      } catch (error) {
+        console.error('Could not initialize audio-reactive artwork effects.', error);
+        if (source && context) {
+          try {
+            source.disconnect();
+            source.connect(context.destination);
+          } catch (fallbackError) {
+            console.error('Could not restore direct audio output after visualization setup failed.', fallbackError);
+          }
+        }
+      }
+    }
+
+    if (context?.state === 'suspended') {
+      void context.resume().catch((error: unknown) => {
+        console.error('Could not resume audio-reactive artwork effects.', error);
+      });
+    }
+  }, []);
 
   const publishJamPlayback = useCallback(
     (trackId: string, positionSeconds: number, isPlaying: boolean) => {
@@ -283,6 +523,7 @@ export default function App() {
     }
     let active = true;
 
+    setLyrics(null);
     setLyricsLoading(true);
     api
       .getLyrics(
@@ -335,6 +576,7 @@ export default function App() {
         setIsLoadingStream(false);
         return;
       }
+      ensureAudioAnalysis();
       audio
         .play()
         .then(() => {
@@ -349,7 +591,7 @@ export default function App() {
           setErrorBanner(`Could not start playback: ${err.message || 'The browser blocked audio playback.'}`);
         });
     },
-    [jam.isHost, jam.room, publishJamPlayback, queue]
+    [ensureAudioAnalysis, jam.isHost, jam.room, publishJamPlayback, queue]
   );
 
   // Play single track + optionally populate Up Next Radio
@@ -490,6 +732,7 @@ export default function App() {
     if (repeat === 'one' && audioRef.current) {
       audioRef.current.currentTime = 0;
       publishJamPlayback(currentTrack?.videoId || '', 0, true);
+      ensureAudioAnalysis();
       audioRef.current.play().catch(() => {});
       return;
     }
@@ -538,7 +781,7 @@ export default function App() {
 
     setIsPlaying(false);
     if (currentTrack) publishJamPlayback(currentTrack.videoId, audioRef.current?.currentTime || 0, false);
-  }, [queue, currentIndex, repeat, shuffle, autoplayRadio, currentTrack, playTrackFromQueueIndex, jam.room, jam.isHost, jam.addTrack, publishJamPlayback]);
+  }, [queue, currentIndex, repeat, shuffle, autoplayRadio, currentTrack, playTrackFromQueueIndex, jam.room, jam.isHost, jam.addTrack, publishJamPlayback, ensureAudioAnalysis]);
 
   const handlePrev = useCallback(() => {
     if (!audioRef.current || queue.length === 0) return;
@@ -563,6 +806,7 @@ export default function App() {
       return;
     }
     if (audio.paused) {
+      ensureAudioAnalysis();
       audio
         .play()
         .then(() => {
@@ -577,7 +821,7 @@ export default function App() {
       setIsPlaying(false);
       publishJamPlayback(currentTrack.videoId, audio.currentTime, false);
     }
-  }, [currentTrack, jam.room, jam.isHost, publishJamPlayback]);
+  }, [currentTrack, jam.room, jam.isHost, publishJamPlayback, ensureAudioAnalysis]);
 
   const seekTo = useCallback((seconds: number) => {
     const audio = audioRef.current;
@@ -629,6 +873,7 @@ export default function App() {
     audio.currentTime = positionSeconds;
     setCurrentTime(positionSeconds);
     if (playback.isPlaying && audio.paused) {
+      ensureAudioAnalysis();
       audio.play().catch((err: unknown) => {
         setErrorBanner(err instanceof Error ? `Could not join Jam playback: ${err.message}` : 'Could not join Jam playback.');
       });
@@ -645,6 +890,7 @@ export default function App() {
     jam.room?.playback.isPlaying,
     jam.user?.uid,
     currentTrack?.videoId,
+    ensureAudioAnalysis,
     playTrackFromQueueIndex,
   ]);
 
@@ -687,6 +933,44 @@ export default function App() {
       if (details.seekTime !== undefined) seekTo(details.seekTime);
     });
   }, [currentTrack, togglePlay, handlePrev, handleNext, seekTo]);
+
+  useEffect(() => {
+    const desktop = window.easyMusicDesktop;
+    if (!desktop) return;
+
+    return desktop.onMiniPlayerCommand((command) => {
+      if (command.action === 'toggle-play') togglePlay();
+      else if (command.action === 'previous') handlePrev();
+      else if (command.action === 'next') void handleNext();
+      else if (command.action === 'seek') seekTo(command.time);
+    });
+  }, [togglePlay, handlePrev, handleNext, seekTo]);
+
+  useEffect(() => {
+    const desktop = window.easyMusicDesktop;
+    if (!desktop) return;
+
+    desktop.publishPlayerState({
+      trackId: currentTrack?.videoId || '',
+      title: currentTrack?.title || 'Nothing playing',
+      artist: currentTrack?.artist || 'Choose a track to get started',
+      thumbnail: currentTrack?.thumbnail || '',
+      auroraColors: auroraPalette,
+      lyrics: lyrics?.hasLyrics
+        ? {
+            synced: Boolean(lyrics.synced && lyrics.timedLines?.length),
+            lines:
+              lyrics.synced && lyrics.timedLines?.length
+                ? lyrics.timedLines.map(({ text, timeSec }) => ({ text, timeSec }))
+                : lyrics.lines.map((text) => ({ text })),
+          }
+        : null,
+      isPlaying,
+      isLoading: isLoadingStream,
+      currentTime,
+      duration: duration || currentTrack?.durationSeconds || 0,
+    });
+  }, [currentTrack, auroraPalette, lyrics, isPlaying, isLoadingStream, currentTime, duration]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -823,16 +1107,6 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      {/* Dynamic ambient glow behind app based on current track */}
-      <div
-        className="ambient-backdrop"
-        style={{
-          background: currentTrack
-            ? `radial-gradient(circle at 20% 20%, rgba(255,45,85,0.45), transparent 50%), url(${currentTrack.thumbnail}) center/cover no-repeat`
-            : 'radial-gradient(circle at 15% 15%, rgba(255,45,85,0.22), transparent 55%)',
-        }}
-      />
-
       {/* Hidden HTML5 Audio Element (Zero video, zero ads!) */}
       <audio
         ref={audioRef}
@@ -975,6 +1249,44 @@ export default function App() {
         </div>
       </aside>
 
+      <nav className="mobile-nav" aria-label="Main navigation">
+        <button
+          className={`mobile-nav-btn ${route.view === 'home' ? 'active' : ''}`}
+          onClick={() => navigate({ view: 'home' })}
+        >
+          <Home size={18} />
+          <span>Home</span>
+        </button>
+        <button
+          className={`mobile-nav-btn ${route.view === 'explore' ? 'active' : ''}`}
+          onClick={() => navigate({ view: 'explore' })}
+        >
+          <Compass size={18} />
+          <span>Explore</span>
+        </button>
+        <button
+          className={`mobile-nav-btn ${route.view === 'liked' ? 'active' : ''}`}
+          onClick={() => navigate({ view: 'liked' })}
+        >
+          <Heart size={18} />
+          <span>Liked</span>
+        </button>
+        <button
+          className={`mobile-nav-btn ${activeDrawer === 'queue' ? 'active' : ''}`}
+          onClick={() => setActiveDrawer((tab) => (tab === 'queue' ? null : 'queue'))}
+        >
+          <ListMusic size={18} />
+          <span>Queue</span>
+        </button>
+        <button
+          className={`mobile-nav-btn ${route.view === 'jam' ? 'active' : ''}`}
+          onClick={() => navigate({ view: 'jam' })}
+        >
+          <Radio size={18} />
+          <span>Jam</span>
+        </button>
+      </nav>
+
       {/* Main Content */}
       <main className="main-area">
         <header className="topbar">
@@ -996,7 +1308,7 @@ export default function App() {
                 <Search size={17} style={{ color: 'var(--text-muted)' }} />
                 <input
                   className="search-input"
-                  placeholder="Search songs, artists, or paste a YouTube / YT Music link..."
+                  placeholder="Search music or paste a YouTube link..."
                   value={searchInput}
                   onFocus={() => setShowSuggestions(true)}
                   onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
@@ -1673,6 +1985,13 @@ export default function App() {
         onToggleDrawer={(tab) =>
           setActiveDrawer((curr) => (curr === tab ? null : tab))
         }
+        onOpenMiniPlayer={() => {
+          const desktop = window.easyMusicDesktop;
+          if (!desktop) return;
+          void desktop.openMiniPlayer().catch((err: unknown) => {
+            setErrorBanner(err instanceof Error ? `Could not open mini player: ${err.message}` : 'Could not open mini player.');
+          });
+        }}
       />
 
       {/* Add to Playlist / Queue Modal */}

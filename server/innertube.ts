@@ -246,24 +246,40 @@ export async function resolveAudioStream(
   // Keep other clients as fallbacks in case a track is restricted on one client.
   const clientCandidates: Types.InnerTubeClient[] = [
     'YTMUSIC',
+    'YTMUSIC_ANDROID',
     'WEB',
+    'MWEB',
     'IOS',
     'TV',
+    'TV_SIMPLY',
+    'TV_EMBEDDED',
+    'WEB_EMBEDDED',
     'ANDROID_VR',
     'ANDROID',
   ];
 
-  let lastError: unknown = null;
+  let lastError: unknown = new Error('No client returned a usable audio-only stream');
 
   for (const client of clientCandidates) {
     try {
-      const info = await yt.getBasicInfo(videoId, {
+      let info = await yt.getBasicInfo(videoId, {
         client,
         ...(contentPoToken ? { po_token: contentPoToken } : {}),
       });
 
-      const streamingData = info.streaming_data;
-      if (!streamingData) continue;
+      let streamingData = info.streaming_data;
+      if (!streamingData && contentPoToken) {
+        info = await yt.getBasicInfo(videoId, { client });
+        streamingData = info.streaming_data;
+      }
+      if (!streamingData) {
+        const status = info.playability_status;
+        const details = [status?.status, status?.reason].filter(Boolean).join(': ');
+        lastError = new Error(
+          `Client ${client} returned no streaming data${details ? ` (${details})` : ''}`
+        );
+        continue;
+      }
 
       // Strictly pick audio-only adaptive format (never combined video+audio)
       let format: ReturnType<typeof info.chooseFormat> | undefined;
@@ -280,10 +296,27 @@ export async function resolveAudioStream(
         format = audioOnly[0];
       }
 
-      if (!format) continue;
+      if (!format || !(format.url || format.signature_cipher || format.cipher)) {
+        const audioOnly = streamingData.adaptive_formats.filter(
+          (f) =>
+            f.has_audio &&
+            !f.has_video &&
+            (f.url || f.signature_cipher || f.cipher)
+        );
+        audioOnly.sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
+        format = audioOnly[0];
+      }
+
+      if (!format) {
+        lastError = new Error(`Client ${client} returned no decipherable audio-only formats`);
+        continue;
+      }
 
       let decipheredUrl = await format.decipher(yt.session.player);
-      if (!decipheredUrl) continue;
+      if (!decipheredUrl) {
+        lastError = new Error(`Client ${client} returned an empty deciphered audio URL`);
+        continue;
+      }
 
       if (contentPoToken) {
         const u = new URL(decipheredUrl);

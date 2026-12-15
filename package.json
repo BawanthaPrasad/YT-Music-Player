@@ -15,15 +15,13 @@
   },
   "dependencies": {
     "bgutils-js": "^4.0.3",
-    "cors": "^2.8.5",
     "express": "^5.1.0",
-    "firebase": "^11.10.0",
+    "firebase": "^13.5.0",
     "googlevideo": "^5.2.0",
     "jsdom": "^26.1.0",
     "youtubei.js": "^18.3.0"
   },
   "devDependencies": {
-    "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/jsdom": "^21.1.7",
     "@types/node": "^22.13.0",

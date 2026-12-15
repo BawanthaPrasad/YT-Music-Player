@@ -4,6 +4,7 @@ import {
   ListMusic,
   Mic2,
   Pause,
+  PictureInPicture2,
   Play,
   Repeat,
   Repeat1,
@@ -41,6 +42,7 @@ interface PlayerBarProps {
   onCycleRepeat: () => void;
   onToggleLike: () => void;
   onToggleDrawer: (tab: DrawerTab) => void;
+  onOpenMiniPlayer?: () => void;
 }
 
 function formatSeconds(sec: number): string {
@@ -72,13 +74,19 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   onCycleRepeat,
   onToggleLike,
   onToggleDrawer,
+  onOpenMiniPlayer,
 }) => {
   const effectiveDuration = duration || currentTrack?.durationSeconds || 0;
   const progressPct =
     effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
   return (
-    <footer className="player-bar">
+    <footer className={`player-bar ${isPlaying ? 'is-playing' : ''}`}>
+      <div className={`player-aurora ${isPlaying ? 'is-playing' : ''}`} aria-hidden="true">
+        <span className="aurora-cloud aurora-cloud--bass" />
+        <span className="aurora-cloud aurora-cloud--mid" />
+        <span className="aurora-cloud aurora-cloud--high" />
+      </div>
       {/* Left: Now Playing Info */}
       <div className="player-now">
         {currentTrack ? (
@@ -205,6 +213,17 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
         >
           <ListMusic size={18} />
         </button>
+
+        {onOpenMiniPlayer && (
+          <button
+            className="ctrl-btn"
+            onClick={onOpenMiniPlayer}
+            title="Open always-on-top mini player"
+            aria-label="Open mini player"
+          >
+            <PictureInPicture2 size={18} />
+          </button>
+        )}
 
         <button
           className={`ctrl-btn ${activeDrawer === 'inspector' ? 'active' : ''}`}
