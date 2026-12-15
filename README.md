@@ -29,6 +29,8 @@ npm run dev
 
 ## Jam Rooms (Firebase)
 
+Firebase is optional. You can use EasyMusic's music features without configuring Firebase; only **Listen Together** (Jam Rooms) needs it.
+
 Jam rooms use Firebase Google Authentication and Realtime Database for live room membership, the shared queue, and host-controlled playback. Music is still played by each listener's browser; Firebase does not relay audio.
 
 1. Create a Firebase project, register a Web app, enable **Authentication → Google**, and create a **Realtime Database**.
@@ -41,16 +43,18 @@ Firebase Web app configuration is public client configuration; database access m
 
 ## Windows Desktop Installer
 
-The desktop installer starts the Express music service on loopback and opens the player in the user's normal browser. Using the normal browser keeps Google sign-in compatible with Firebase's OAuth flow. Each friend runs their own copy; Firebase synchronizes Jam rooms, not audio.
+The desktop installer starts the Express music service on `localhost:3001` and opens the player in its own resizable Windows app window. It does not open a separate browser window. Close any separately running `npm start` service before launching the desktop app. Each friend runs their own copy; Firebase synchronizes Jam rooms, not audio.
+
+In the Windows app, use the picture-in-picture button in the player controls to open a separate always-on-top mini-player. Playback, track changes, seeking, lyrics when available, and the album-color aurora stay synchronized with the main window. The mini-player's Lyrics toggle smoothly switches to the lyrics and follows the current line. The three softly drifting color clouds react independently to bass, mids, and highs without blurring the artwork.
 
 To build the Windows installer on Windows:
 
-1. Configure `.env.local` with the Firebase Web app values as described above. Vite embeds these public client settings into the built frontend; do not put server secrets in `VITE_*` variables.
+1. To enable **Listen Together**, configure `.env.local` with the Firebase Web app values as described above. To use the player without Firebase, skip this step. Vite embeds these public client settings into the built frontend; do not put server secrets in `VITE_*` variables.
 2. Run `npm install`.
 3. Run `npm run dist:win`.
-4. Share `release/EasyMusic-Setup-1.0.0.exe` with friends. They install it, launch EasyMusic, click **Open EasyMusic**, and sign in with Google. The `localhost` domain must be authorized in Firebase Authentication.
+4. Share `release/EasyMusic-Setup-1.0.0.exe` with friends. They install it, launch EasyMusic, and use the player directly in the app window. The `localhost` domain must be authorized in Firebase Authentication.
 
-The installer contains the public Firebase client configuration needed to connect every copy to the same Firebase project. `.env.local` itself is not packaged or committed. The installer is unsigned, so Windows may show a SmartScreen warning. Friends do not need Node.js or this repository installed.
+If Firebase is configured before building, the installer contains its public client configuration for **Listen Together**. Without Firebase configuration, the other music features remain available and Jam Rooms are disabled. `.env.local` itself is not packaged or committed. The installer is unsigned, so Windows may show a SmartScreen warning. Friends do not need Node.js or this repository installed.
 
 The desktop backend stores the `youtubei.js` persistent cache under the current Windows user's EasyMusic application data directory, not inside the read-only packaged application archive.
 
